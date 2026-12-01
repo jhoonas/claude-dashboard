@@ -1,0 +1,10 @@
+# your own data: session titles, prompts, settings, logs, uploads
+data/
+
+# local Claude Code helpers (skills with machine-specific paths)
+.claude/
+
+__pycache__/
+*.pyc
+*.tmp
+*.dashboard-tmp
