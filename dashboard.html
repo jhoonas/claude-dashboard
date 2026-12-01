@@ -1,0 +1,2355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Sessions</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/static/icon-192.png" type="image/png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<meta name="theme-color" content="#16181a">
+<style>
+/* Claude Sessions: a terminal control panel. One dark theme, monospace throughout.
+   Status colours: green = running, amber = ready (waiting for your input), red = closed/error, grey = not running. */
+:root {
+  --bg: #121314; --bg-1: #16181a; --bg-2: #1b1d1f; --bg-3: #222527;
+  --line: #262a2c; --line-2: #34393c;
+  --text: #c6cac5; --hi: #e5e7e3; --dim: #8b918c; --faint: #5a605c;
+  --green: #7fbf80; --green-2: #4d7a4f; --amber: #d6a650; --red: #dc7463;
+  --mono: "Cascadia Mono", "JetBrains Mono", "IBM Plex Mono", Consolas, ui-monospace, monospace;
+  /* log pane = your Windows Terminal: Campbell background/foreground, Cascadia Mono 12pt (16px),
+     message colours from Claude Code's dark theme */
+  --t-bg: #0c0c0c; --t-fg: #cccccc; --t-hi: #f2f2f2; --t-dim: #999999; --t-faint: #777777;
+  --t-code: #b1b9f9; --t-ok: #4eba65; --t-err: #ff6b80; --t-user: #1c1c1c;
+  /* code & command tokens (VS Code dark colours) */
+  --s-kw: #569cd6; --s-var: #9cdcfe; --s-str: #ce9178; --s-num: #b5cea8; --s-com: #6a9955; --s-cmd: #dcdcaa; --s-flag: #a0a0a0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13.5px/1.5 var(--mono);
+  -webkit-font-smoothing: antialiased; overflow: hidden; }
+button, input, select { font: inherit; color: inherit; }
+::selection { background: var(--green-2); color: var(--hi); }
+:focus-visible { outline: 1px solid var(--green); outline-offset: 1px; }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--green); margin: 0; }
+[hidden] { display: none !important; }
+.grow { flex: 1; }
+.dim { color: var(--dim); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line-2); border: 2px solid var(--bg); }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+
+/* tool buttons */
+.tb { height: 24px; padding: 0 9px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; cursor: pointer;
+  background: transparent; border: 1px solid var(--line-2); border-radius: 2px; color: var(--text); font-size: 13px; }
+.tb:hover:not(:disabled) { background: var(--bg-3); border-color: var(--dim); color: var(--hi); }
+.tb:active:not(:disabled) { background: var(--line-2); }
+.tb:disabled { opacity: .4; cursor: not-allowed; }
+.tb--go { color: var(--green); border-color: var(--green-2); }
+.tb--go:hover:not(:disabled) { color: var(--green); border-color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
+.tb--bare { border-color: transparent; color: var(--dim); }
+.tb--bare.tb--go { color: var(--green); }
+.tb.is-on { color: var(--green); }
+kbd { font: inherit; font-size: 11px; color: var(--text); }
+
+/* status marks */
+.sq { width: 7px; height: 7px; background: var(--faint); }
+.sq--run { background: var(--green); }
+.sq--wait { background: var(--amber); }
+.sq--closed { background: var(--red); }
+.st { white-space: nowrap; }
+.st--run { color: var(--green); }
+.st--wait { color: var(--amber); }
+.st--closed { color: var(--red); }
+.st--off { color: var(--dim); }
+
+/* top bar */
+.search { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 7px; border: 1px solid var(--line-2);
+  border-radius: 2px; background: var(--bg); }
+.search:focus-within { border-color: var(--green-2); }
+.search span[aria-hidden] { color: var(--faint); }
+.search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; color: var(--hi); }
+.search input::placeholder { color: var(--dim); }
+.alertline { flex: none; padding: 4px 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--red) 12%, var(--bg)); color: var(--hi); }
+.alertline b { color: var(--red); font-weight: 600; }
+
+/* workspace */
+.work { flex: 1; min-height: 0; display: grid; grid-template-columns: min(var(--list-w, 420px), calc(100vw - 360px)) minmax(0, 1fr); }
+.work.list-off { grid-template-columns: 22px minmax(0, 1fr); }
+.work.list-off .list { display: none; }
+/* with the list hidden, a thin strip on the left brings it back */
+.rail { display: none; }
+.work.list-off .rail { display: flex; justify-content: center; padding: 8px 0 0; border: 0; border-right: 1px solid var(--line);
+  background: var(--bg-1); color: var(--dim); font-size: 15px; cursor: pointer; }
+.work.list-off .rail:hover { background: var(--bg-3); color: var(--hi); }
+.list-tools .tb { height: 26px; padding: 0 7px; font-size: 15px; }
+
+/* session list */
+.list { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); }
+/* drag handle on the list's right edge; dragging it to the far left hides the list */
+.splitter { position: absolute; top: 0; bottom: 0; right: -4px; width: 7px; z-index: 5; cursor: col-resize; touch-action: none; outline: none; }
+.splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; }
+.splitter:hover::after, .splitter:focus-visible::after, body.resizing .splitter::after { left: 2px; width: 3px; background: var(--green-2); }
+body.resizing { cursor: col-resize; user-select: none; }
+.list.closing > :not(.splitter) { opacity: .35; }
+body.resizing .list.closing .splitter::after { background: var(--red); }
+/* finding a session: search + folder on one row, then a plain list. One line per fact, no per-row chrome. */
+.list-tools { display: flex; align-items: center; gap: 6px; padding: 8px 10px; }
+.list-tools select { flex: none; width: 38%; min-width: 122px; max-width: 220px; height: 26px; padding: 0 4px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg); color: var(--hi); }
+.scopebar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 0 6px 6px 12px; }
+.scopebar .path { flex: 1 1 110px; min-width: 0; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scopebar .tb { height: 22px; padding: 0 6px; }
+.list-body { flex: 1; min-height: 0; overflow: auto; outline: none; border-top: 1px solid var(--line); padding-bottom: 8px; }
+.list-body:focus-visible { box-shadow: inset 0 0 0 1px var(--green-2); }
+.grp { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; height: 30px; padding: 6px 6px 0 30px;
+  background: var(--bg); color: var(--dim); font-size: 12.5px; }
+.grp--closed { color: var(--red); }
+.grp--att { color: var(--text); }
+.grp .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp .tb { height: 20px; padding: 0 6px; font-size: 12px; }
+.item { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; column-gap: 10px; align-items: center;
+  padding: 4px 12px; cursor: pointer; }
+.item:hover { background: var(--bg-1); }
+.item.is-active { background: var(--bg-3); box-shadow: inset 2px 0 0 var(--green); }
+.item .lead { grid-column: 1; grid-row: 1; display: flex; justify-content: center; }
+.item .tick { color: var(--green); font-size: 12px; line-height: 1; }
+.item .name { grid-column: 2; grid-row: 1; color: var(--hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .name.from-prompt { color: var(--text); }
+.item .age { grid-column: 3; grid-row: 1; color: var(--dim); font-size: 12.5px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.item .age.st--run { color: var(--green); }
+.item .age.st--wait { color: var(--amber); }
+.item .sub { grid-column: 2 / span 2; grid-row: 2; color: var(--dim); font-size: 12.5px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .sub.gone { color: var(--red); }
+.item .sub .act { color: var(--text); }              /* what Claude is doing now, or its last reply */
+.item .sub .act.needs { color: var(--amber); }
+.item.unseen .age { font-weight: 700; }              /* finished while you were looking elsewhere */
+.item .rename { grid-column: 2 / span 2; grid-row: 1; min-width: 0; height: 22px; margin: -1px 0; padding: 0 5px; border: 1px solid var(--green-2);
+  border-radius: 2px; background: var(--bg); color: var(--hi); outline: none; }
+.item .rename::placeholder { color: var(--dim); }
+.list-marks { display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 12px; border-top: 1px solid var(--line); color: var(--hi); }
+.list-marks .tb { height: 22px; padding: 0 7px; }
+.list-foot { display: flex; align-items: center; gap: 16px; min-height: 28px; padding: 3px 12px; border-top: 1px solid var(--line); color: var(--dim); }
+.list-foot:empty { display: none; }
+.linkbtn { padding: 0; border: 0; background: none; color: var(--dim); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.linkbtn:hover { color: var(--hi); }
+.empty-note { padding: 14px 10px; color: var(--dim); }
+
+/* detail */
+.detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* one line: status, title, folder | view tabs, close | open buttons, info, menu. Details only when "info" is on. */
+.d-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 38px; padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--line); background: var(--bg-1); }
+.d-title { flex: 1 1 240px; min-width: 0; display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.d-name { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; font-size: 14px; font-weight: 600; color: var(--hi); }
+.d-title .dir { flex: 0 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.d-title .dir.bad { color: var(--red); }
+.d-tools, .d-acts { display: flex; align-items: center; gap: 6px; }
+/* settings is for the whole app, so a line keeps it apart from this session's controls */
+/* claude setup + settings are for everything, not this session: a line keeps them apart */
+.d-bar .app-btns { position: relative; display: flex; gap: 2px; margin-left: auto; }
+.d-bar .app-btns::before { content: ""; position: absolute; left: -6px; top: 4px; bottom: 4px; width: 1px; background: var(--line-2); }
+.d-bar > .app-btns:first-child::before { display: none; }
+.d-tools:empty { display: none; }
+/* terminal | log is one switch: two views of the same session */
+.d-tools .tabs { display: flex; border: 1px solid var(--line-2); border-radius: 2px; }
+.d-tools .tabs .tb { height: 22px; padding: 0 8px; border: 0; border-radius: 0; }
+.d-tools .tabs .tb.is-on { background: var(--bg-3); color: var(--hi); }
+.tb--warn, .tb--warn:hover:not(:disabled) { color: var(--red); border-color: var(--red); }
+.d-info { position: relative; flex: none; max-height: 45vh; overflow: auto; padding: 6px 60px 8px 12px; border-bottom: 1px solid var(--line); background: var(--bg-1); }
+.d-info .d-hide { position: absolute; top: 4px; right: 6px; height: 20px; }
+/* prompts queued for this session, next first; only there while there are some */
+.d-queue { flex: none; display: grid; gap: 1px; padding: 3px 6px 3px 12px; border-bottom: 1px solid var(--line); background: var(--bg-1); }
+.q-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.q-row .k { flex: none; width: 4ch; color: var(--dim); }
+.q-row .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-row .tb { height: 20px; padding: 0 6px; }
+.d-note { margin-bottom: 4px; color: var(--dim); }
+.d-meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1px 18px; }
+.kv { display: flex; gap: 8px; min-width: 0; white-space: nowrap; }
+.kv .k { flex: none; width: 12ch; color: var(--dim); }
+.kv .v { overflow: hidden; text-overflow: ellipsis; }
+.kv .v.bad { color: var(--red); }
+.d-cmd { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.d-cmd code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; }
+.d-cmd code::before { content: "$ "; color: var(--green); }
+.d-cmd .tb { height: 20px; }
+.d-first { margin-top: 6px; }
+.d-first .k { color: var(--dim); }
+.d-first pre { margin: 2px 0 0; max-height: 7.5em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.out-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.latest { position: absolute; right: 22px; bottom: 14px; background: var(--bg-2); }
+/* log pane: rendered the way Claude Code draws a session in Windows Terminal */
+.out { flex: 1; min-height: 0; overflow: auto; padding: 6px 14px 16px 10px; outline: none;
+  background: var(--t-bg); color: var(--t-fg); font-size: 16px; line-height: 1.38; }
+.out:focus-visible { box-shadow: inset 0 0 0 1px var(--green-2); }
+.ev { display: grid; grid-template-columns: 6.5ch 2ch minmax(0, 1fr); }
+.ev .ts { color: var(--t-faint); font-size: 12.5px; line-height: 1.38rem; padding-top: 1px; font-variant-numeric: tabular-nums; }
+.ev .mk { color: var(--t-hi); }
+.ev .tx { white-space: pre-wrap; overflow-wrap: anywhere; }
+.out.nowrap .ev .tx { white-space: pre; overflow-wrap: normal; }
+.ev .tx b { color: var(--t-hi); font-weight: 700; }
+.ev .tx i { font-style: italic; }
+.ev .tx u { text-decoration-color: var(--t-dim); text-underline-offset: 3px; }
+.ev-p { margin-top: 14px; background: var(--t-user); }
+.ev-p .mk { color: var(--t-dim); }
+.ev-p .tx { color: var(--t-hi); }
+.ev-c .mk { color: var(--t-ok); }
+.ev-c.fail .mk { color: var(--t-err); }
+.ev-e .mk, .ev-e .tx { color: var(--t-err); }
+.ev-t, .ev-c { margin-top: 8px; }
+.ev-c + .ev-c, .ev-c + .ev-e, .ev-e + .ev-c { margin-top: 1px; }
+.md-code { color: var(--t-code); }
+.md-dim { color: var(--t-faint); }
+.md-h { color: var(--t-hi); font-weight: 700; }
+.md-h1 { text-decoration: underline; text-underline-offset: 3px; }
+.md-quote { color: var(--t-dim); font-style: italic; }
+.md-pre { margin: 2px 0; padding: 2px 0 2px 12px; border-left: 2px solid #333; }
+.s-kw { color: var(--s-kw); } .s-var { color: var(--s-var); } .s-str { color: var(--s-str); } .s-num { color: var(--s-num); }
+.s-com { color: var(--s-com); font-style: italic; } .s-cmd { color: var(--s-cmd); } .s-flag { color: var(--s-flag); }
+.day-sep { margin: 16px 0 0; color: var(--t-faint); font-size: 12.5px; }
+.cursor { display: block; width: 2px; height: 1em; margin: 10px 0 0 8.5ch; background: var(--t-fg); animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.placeholder { padding: 16px 12px; color: var(--dim); }
+
+/* changes: the files a session changed (left) and the selected file's diff (right) */
+.chg { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); background: var(--t-bg); }
+.chg-side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--bg); }
+.chg-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); color: var(--dim); }
+.chg-sum .tb { height: 22px; padding: 0 7px; }
+.chg-files { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 8px; outline: none; }
+.chg-grp { padding: 10px 12px 2px; color: var(--dim); font-size: 12px; }
+.chg-f { display: grid; grid-template-columns: 1.2ch minmax(0, 1fr) auto; align-items: baseline; gap: 8px; width: 100%; padding: 2px 8px 2px 12px;
+  border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.chg-f:hover { background: var(--bg-1); }
+.chg-f.is-on { background: var(--bg-3); box-shadow: inset 2px 0 0 var(--green); }
+.chg-f .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chg-f .nm b { color: var(--hi); font-weight: 600; }
+.chg-f .dir { color: var(--dim); }
+.chg-f .n { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.k-modified { color: var(--amber); } .k-added { color: var(--green); } .k-deleted { color: var(--red); }
+.n .p { color: var(--green); } .n .m { color: var(--red); }
+.chg-diff { min-width: 0; overflow: auto; padding: 4px 0 16px; outline: none; color: var(--t-fg); font-size: 14px; line-height: 1.42; }
+.chg-diff:focus-visible { box-shadow: inset 0 0 0 1px var(--green-2); }
+/* number | text; a wrapped line stays in the text column */
+.dl { display: grid; grid-template-columns: 6ch auto; column-gap: 12px; width: max-content; min-width: 100%; padding-right: 14px; white-space: pre; }
+.chg-diff.wrap .dl { grid-template-columns: 6ch minmax(0, 1fr); width: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dl .ln { color: var(--t-faint); text-align: right; user-select: none; }
+.dl.dh { display: block; padding-left: 4px; }
+.dl.da { background: rgba(78, 186, 101, .13); color: #c3ecca; }
+.dl.dd { background: rgba(255, 107, 128, .13); color: #ffc0ca; }
+.dl.dh { margin-top: 10px; color: var(--t-faint); }
+.dl.dh:first-child { margin-top: 0; }
+
+/* built-in terminal */
+.term-host { flex: 1; min-height: 0; position: relative; background: var(--t-bg); }
+.term-wrap { position: absolute; inset: 6px 4px 4px 10px; overflow: hidden; }
+.term-wrap .xterm { height: 100%; }
+.term-wrap .xterm-viewport::-webkit-scrollbar-thumb { background: #333; border-color: var(--t-bg); }
+.term-msg { padding: 16px 12px; color: var(--dim); }
+.term-wrap.drop { outline: 2px dashed var(--green-2); outline-offset: -2px; }
+.bginfo { display: grid; gap: 8px; padding: 16px 12px; color: var(--dim); max-width: 80ch; }
+.item .sub .hit { color: var(--text); font-style: italic; }
+/* settings extras, setup dialog */
+.set-extra { display: grid; gap: 6px; padding: 0 12px 10px; }
+.sched { display: grid; gap: 1px; min-width: 0; }
+.chk { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.folders .in { flex: 1 1 240px; min-width: 0; }
+.setup-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); }
+.setup-tabs .tb { border-radius: 0; }
+.setup-tabs .tb.is-on { color: var(--hi); box-shadow: inset 0 -2px 0 var(--green); }
+.setup-body { display: grid; gap: 8px; align-content: start; min-height: 320px; max-height: calc(100vh - 220px); overflow: auto; }
+.setup-body textarea { width: 100%; height: auto; min-height: 170px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
+.setup-body .sec-h { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--dim); }
+.setup-body .sec-h b { color: var(--hi); font-weight: 600; }
+.setup-body .path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup-body pre { margin: 0; max-height: 300px; overflow: auto; white-space: pre-wrap; font: inherit; color: var(--text); }
+.ag { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.ag b { color: var(--hi); font-weight: 600; }
+.ag .d { grid-column: 1 / -1; color: var(--dim); }
+.ag .tb { height: 20px; padding: 0 6px; }
+
+/* messages: a small note under the top-right of the session bar that goes away on its own; nothing on screen when
+   there's nothing to say. It floats (the terminal never changes size because of it) and stays off Claude's
+   prompt and status line at the bottom. */
+.toast { position: fixed; z-index: 40; top: 46px; right: 14px; max-width: min(640px, calc(100vw - 28px)); pointer-events: none; }
+.toast .msg { display: block; padding: 2px 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg-2); color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toast .msg:empty { display: none; }
+.toast .msg.ok { color: var(--green); }
+.toast .msg.err { color: var(--red); border-color: var(--red); }
+
+/* menu */
+.menu { position: fixed; z-index: 50; display: none; min-width: 240px; padding: 3px 0; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 2px; }
+.menu.open { display: block; }
+.menu button { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 3px 12px; border: 0; background: none; text-align: left; cursor: pointer; }
+.menu button:hover, .menu button:focus-visible { background: var(--bg-3); color: var(--hi); outline: none; }
+.menu button:disabled { opacity: .4; cursor: not-allowed; }
+.menu kbd { color: var(--dim); }
+.menu .danger { color: var(--red); }
+.menu .danger.armed, .menu .danger.armed:hover { background: color-mix(in srgb, var(--red) 18%, var(--bg-2)); color: var(--hi); }
+.menu hr { margin: 3px 0; border: 0; border-top: 1px solid var(--line); }
+
+/* settings */
+/* settings: one line per setting, no hints on screen (hover a setting for what it does). Changes save as you make them. */
+dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 40px); padding: 0; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg-1); color: var(--text); }
+dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.dlg-h { display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); color: var(--hi); }
+.dlg-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--green); }
+.dlg-msg.err { color: var(--red); }
+.dlg-b { display: grid; gap: 8px; padding: 12px; }
+.row { display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 12px; }
+.row > .k { color: var(--dim); }
+.row .ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.row select { justify-self: start; }
+.in { height: 24px; padding: 0 6px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg); color: var(--hi); outline: 0; }
+.in:focus { border-color: var(--green-2); }
+.in.num { width: 58px; text-align: right; }
+.win-size { display: flex; align-items: center; gap: 4px; }
+.checks { display: grid; gap: 3px; margin-top: 4px; }
+.checks label { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; }
+.dlg-foot { padding: 4px 6px; border-top: 1px solid var(--line); }
+
+/* new task / queue a prompt: the prompt is the point, so it gets the room */
+dialog.task { width: min(700px, calc(100vw - 24px)); }
+.task .prompt { width: 100%; height: auto; min-height: 140px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { display: inline-flex; align-items: center; height: 22px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg); }
+.chip button { height: 100%; padding: 0 8px; border: 0; background: none; color: var(--text); cursor: pointer; }
+.chip button:hover { color: var(--hi); }
+.chip .chip-x { display: none; padding: 0 6px 0 0; color: var(--dim); }
+.chip:hover .chip-x, .chip:focus-within .chip-x, .chip-x.armed { display: inline; }
+.chip .chip-x.armed { color: var(--red); }
+.chip--save { border-style: dashed; }
+.chip--save button { color: var(--dim); }
+.chip input { width: 20ch; height: 100%; padding: 0 6px; border: 0; outline: 0; background: none; color: var(--hi); }
+.task-queue { display: grid; gap: 1px; }
+.task-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.task-foot { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; }
+.task-foot .tb { height: 26px; }
+
+@media (max-width: 900px) {
+  .work { grid-template-columns: minmax(0, 1fr); grid-template-rows: 42vh minmax(0, 1fr); }
+  .work.list-off { grid-template-rows: minmax(0, 1fr); }
+  .list { border-right: 0; border-bottom: 1px solid var(--line); }
+  .splitter { display: none; }
+  .chg { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 35%) minmax(0, 1fr); }
+  .chg-side { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+@media (max-width: 600px) {
+  .row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+@media (prefers-reduced-motion: reduce) { .cursor { animation: none; } }
+</style>
+</head>
+<body>
+<div class="alertline" id="offline" role="alert" hidden><b>server stopped.</b> Double-click Claude Dashboard.cmd in the dashboard's folder to start it. This window reconnects on its own.</div>
+
+<div class="work">
+  <button class="rail" id="listRail" aria-controls="sessionList" aria-expanded="false" title="Show the session list (Ctrl+B)">›</button>
+  <aside class="list" id="sessionList" aria-label="Sessions">
+    <div class="list-tools">
+      <label class="search"><span aria-hidden="true">/</span><span class="sr">Search sessions</span>
+        <input id="q" type="search" placeholder="search" title="Searches titles, prompts and folder paths" autocomplete="off" spellcheck="false"></label>
+      <select id="dir" aria-label="Folder"></select>
+      <button class="tb tb--bare" id="newBtn" aria-label="New task" title="New task: a folder, a prompt, go (n)">+</button>
+      <button class="tb tb--bare" id="listBtn" aria-controls="sessionList" aria-expanded="true" aria-label="Hide the session list" title="Hide the list (Ctrl+B)">‹</button>
+    </div>
+    <div class="scopebar" id="scopebar" hidden></div>
+    <div class="list-body" id="list" role="listbox" tabindex="0" aria-label="Sessions"></div>
+    <div class="list-marks" id="marks" hidden></div>
+    <div class="list-foot" id="listFoot"></div>
+    <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-controls="sessionList" aria-label="Session list width"
+      tabindex="0" title="Drag to resize · drag to the left edge to hide · double-click for the default width"></div>
+  </aside>
+  <main class="detail" id="detail"><div class="placeholder">reading session logs…</div></main>
+</div>
+
+<div class="toast" role="status"><span class="msg" id="msg"></span></div>
+
+<div class="menu" id="menu" role="menu"></div>
+
+<dialog id="settings" aria-labelledby="settingsTitle">
+  <div class="dlg-h"><span id="settingsTitle">settings</span><span class="dlg-msg" id="dlgMsg" role="status"></span>
+    <form method="dialog"><button class="tb tb--bare" aria-label="Close settings" title="Esc">close</button></form></div>
+  <div class="dlg-b">
+    <label class="row"><span class="k">open sessions in</span>
+      <select class="in" id="openIn">
+        <option value="app">this app</option>
+        <option value="cmd">new cmd window</option>
+        <option value="wt-tab">windows terminal tab</option>
+        <option value="wt-window">windows terminal window</option>
+      </select></label>
+    <label class="row" title="Added to every launch"><span class="k">claude arguments</span>
+      <input class="in" id="extraArgs" placeholder="e.g. --permission-mode auto" spellcheck="false" autocomplete="off"></label>
+    <div class="row" title="Size of the dashboard window when it opens"><label class="k" for="winMode">window size</label>
+      <div class="ctl">
+        <select class="in" id="winMode">
+          <option value="default">edge decides</option>
+          <option value="maximized">maximized</option>
+          <option value="custom">fixed size</option>
+        </select>
+        <span class="win-size" id="customSize" hidden>
+          <input class="in num" id="winW" inputmode="numeric" autocomplete="off" aria-label="Width in pixels"><span class="dim">×</span><input class="in num" id="winH" inputmode="numeric" autocomplete="off" aria-label="Height in pixels">
+          <button class="tb tb--bare" id="winRecord" type="button" title="Size or maximize this window first">use this window</button>
+        </span>
+      </div>
+    </div>
+    <div class="checks">
+      <label title="A Windows notification when a session finishes or waits for your answer, while this window is open"><input type="checkbox" id="notifyBox"> notify me when claude is done or needs me</label>
+      <label><input type="checkbox" id="wrapLines"> wrap long lines in the log</label>
+      <label title="Runs the dashboard in the background after you sign in, so it can see which sessions a restart closed"><input type="checkbox" id="autostart"> start with windows</label>
+      <label title="Needed for the taskbar pin: right-click the dashboard's taskbar button, then Pin to taskbar"><input type="checkbox" id="startMenu"> start menu &amp; taskbar shortcut</label>
+    </div>
+  </div>
+  <div class="set-extra">
+    <div class="row"><span class="k">usage</span><span id="usageSum" class="dim">…</span></div>
+    <div class="row" id="schedRow" hidden><span class="k">scheduled</span><div id="schedList" class="sched"></div></div>
+  </div>
+  <div class="dlg-foot">
+    <button class="tb tb--bare" id="restartBtn" title="Loads dashboard updates. Sessions open here end and come back here after a few seconds; anything Claude is in the middle of is interrupted.">restart server</button>
+  </div>
+</dialog>
+
+<!-- new task (folder + prompt + options), and the same box for queueing a prompt to a running session -->
+<dialog id="task" class="task" aria-labelledby="taskTitle">
+  <div class="dlg-h"><span id="taskTitle">new task</span><span class="dlg-msg" id="taskMsg" role="status"></span>
+    <form method="dialog"><button class="tb tb--bare" aria-label="Close" title="Esc">close</button></form></div>
+  <div class="dlg-b">
+    <div class="row" id="taskFolderRow"><label class="k" for="taskFolder">folder</label>
+      <div class="ctl folders" id="taskFolderList">
+        <input class="in" id="taskFolder" data-folder list="taskFolders" spellcheck="false" autocomplete="off" placeholder="C:\path\to\project">
+        <button class="tb tb--bare" id="addFolder" type="button" title="Run the same prompt in several folders: one Claude each">+ folder</button>
+      </div></div>
+    <datalist id="taskFolders"></datalist>
+    <label class="chk" id="taskReplyRow" hidden><input type="checkbox" id="taskWithReply" checked> add its last reply to the prompt</label>
+    <div class="task-queue" id="taskQueue" hidden></div>
+    <textarea class="in prompt" id="taskPrompt" rows="7" spellcheck="false" aria-label="Prompt"></textarea>
+    <div class="chips" id="taskChips" aria-label="Saved prompts"></div>
+    <div class="task-opts" id="taskOptsRow">
+      <select class="in" id="taskModel" aria-label="Model"></select>
+      <select class="in" id="taskEffort" aria-label="Effort"></select>
+      <select class="in" id="taskMode" aria-label="Permissions" title="How Claude asks before it changes things"></select>
+      <select class="in" id="taskAttempts" aria-label="Attempts"
+        title="Run the same task 2 to 4 times side by side, each in its own copy of the git repo (a worktree). Compare, keep the best one; the rest go away"></select>
+      <button class="tb tb--bare" id="moreOpts" type="button" aria-expanded="false" aria-controls="taskMore">more…</button>
+    </div>
+    <div class="task-opts" id="taskMore" hidden>
+      <select class="in" id="taskWhen" aria-label="When"><option value="">now</option><option value="daily">every day at</option><option value="weekdays">weekdays at</option></select>
+      <input class="in" id="taskAt" type="time" value="08:00" aria-label="Time" hidden>
+      <select class="in" id="taskCap" aria-label="Token cap" title="The dashboard ends the task when it has used this many tokens (input + output). In the app and in the background"></select>
+      <label class="chk" title="Continue this session from claude.ai or the Claude app on your phone"><input type="checkbox" id="taskRemote"> remote control</label>
+    </div>
+  </div>
+  <div class="dlg-foot task-foot"><span class="dim" id="taskHint"></span><span class="grow"></span>
+    <button class="tb tb--bare" id="taskBg" type="button" title="No window: it runs on its own (claude --bg). Find it in the list; open it here any time">in background</button>
+    <button class="tb" id="taskAlt" type="button"></button><button class="tb tb--go" id="taskGo" type="button"></button></div>
+</dialog>
+
+<!-- claude setup: instructions (CLAUDE.md), custom agents, skills, MCP servers and hooks -->
+<dialog id="setup" class="task" aria-labelledby="setupTitle">
+  <div class="dlg-h"><span id="setupTitle">claude setup</span><span class="dlg-msg" id="setupMsg" role="status"></span>
+    <form method="dialog"><button class="tb tb--bare" aria-label="Close" title="Esc">close</button></form></div>
+  <div class="dlg-b">
+    <div class="row"><label class="k" for="setupFolder">project</label>
+      <input class="in" id="setupFolder" list="taskFolders" spellcheck="false" autocomplete="off" placeholder="a project folder (for its CLAUDE.md and agents)"></div>
+    <div class="tabs setup-tabs" role="tablist">
+      <button class="tb tb--bare is-on" data-stab="md" role="tab">instructions</button><button class="tb tb--bare" data-stab="agents" role="tab">agents</button><button class="tb tb--bare" data-stab="skills" role="tab">skills</button><button class="tb tb--bare" data-stab="mcp" role="tab">mcp &amp; hooks</button>
+    </div>
+    <div class="setup-body" id="setupBody"></div>
+  </div>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-unicode11@0.8.0/lib/addon-unicode11.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/lib/addon-web-links.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-webgl@0.18.0/lib/addon-webgl.js"></script>
+<script>
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ls = (k, d) => { try { const v = localStorage.getItem('cd.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem('cd.' + k, JSON.stringify(v)); } catch {} };
+
+const S = {
+  data: null, sig: '', offline: false,
+  scope: ls('scope', 'all'), showAll: ls('showAll', false), showHidden: false, q: '',
+  active: ls('active', null), marked: new Set(), menuFor: null, order: [],
+  detailKey: null, topSig: null, dirSig: null, info: ls('info', false), editing: null,
+  paneView: 'term', focusTerm: null,
+  log: null, logFor: null, logSize: -1, logBusy: false,
+  wrap: ls('wrap', true), follow: true, progScrollAt: 0,
+  notify: ls('notify', true), prev: null, unseen: new Set(),   // "done" / "needs you" watch
+  taskMode: 'new', taskTerm: null,                             // the task box: a new task, or a prompt queued for a terminal
+};
+const BASE_TITLE = document.title;
+
+// ---------------- data ----------------
+async function api(path, body) {
+  const opts = body === undefined ? { cache: 'no-store' }
+    : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Dashboard': '1' }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+
+let inflight = null;
+function load(force) {
+  if (inflight) return force ? inflight.then(() => load(true)) : inflight;   // a forced load never gets swallowed
+  inflight = (async () => {
+    try {
+      const d = await api('/api/sessions');
+      const sig = JSON.stringify([d.sessions, d.settings, d.autostart, d.startMenu, d.terms, d.prompts, d.attempts]);
+      const wasOffline = S.offline;
+      S.offline = false;
+      if (force || wasOffline || sig !== S.sig) { prepare(d); watchSessions(d); S.data = d; S.sig = sig; render(); }
+    } catch {
+      if (!S.offline) { S.offline = true; render(); }
+    }
+  })().finally(() => { inflight = null; });
+  return inflight;
+}
+
+// built-in terminals that have no saved session yet (a brand-new Claude before its first prompt)
+// get a placeholder entry, so they can be found and typed into right away
+function prepare(d) {
+  d.termsById = Object.fromEntries((d.terms || []).map(t => [t.id, t]));
+  const known = new Set(d.sessions.map(s => s.id));
+  for (const t of d.terms || []) {
+    if ((t.sid && known.has(t.sid)) || t.bg) continue;      // a background agent's terminal belongs to its entry
+    d.sessions.push({
+      id: 't:' + t.id, pseudo: true, term: t.id, title: 'new session', titleSource: 'custom', cwd: t.cwd, cwdExists: true,
+      prompts: 0, created: new Date(t.started).toISOString(), lastActive: t.started, size: 0, entrypoint: 'cli', branch: null,
+      running: t.alive ? { status: t.status === 'busy' ? 'busy' : 'idle', pid: t.pid } : null, closedAt: null,
+      pinned: false, hidden: false, auto: false, firstPrompt: null, lastPrompt: null, aiTitle: null,
+    });
+  }
+  // background agents (claude --bg): on their session when it's in the list, otherwise an entry of their own
+  const BUSY = /^(running|working|busy|active|thinking)$/i, BLOCKED = /^(blocked|waiting|needs?[-_ ]?input|input[-_ ]?needed)$/i;
+  for (const b of d.bg || []) {
+    const run = { status: BUSY.test(b.state) ? 'busy' : 'idle', waitingFor: BLOCKED.test(b.state) ? b.state : null, pid: null, bg: true };
+    const t = (d.terms || []).find(x => x.alive && x.bg === b.id);
+    const s = d.sessions.find(x => x.id === b.sessionId);
+    if (s) { s.bg = b; s.running = s.running || run; if (t) s.term = t.id; continue; }
+    d.sessions.push({
+      id: 'bg:' + b.id, bgOnly: true, bg: b, term: t?.id || null, title: b.name, titleSource: 'custom', cwd: b.cwd, cwdExists: true,
+      prompts: 0, created: new Date(b.startedAt || Date.now()).toISOString(), lastActive: b.startedAt || 0, size: 0, entrypoint: 'bg',
+      branch: null, running: run, closedAt: null, pinned: false, hidden: false, auto: false, firstPrompt: null, lastPrompt: null, aiTitle: null,
+    });
+  }
+  for (const s of d.sessions) {                        // sessions working in a parallel attempt's worktree
+    for (const g of d.attempts || []) {
+      const it = g.items.find(x => inDir(s.cwd, x.path));
+      if (it) { s.attempt = { gid: g.id, n: it.n, of: g.items.length, repoName: g.repoName, repo: g.repo }; break; }
+    }
+  }
+  if (S.active?.startsWith('t:')) {                    // the placeholder hands over once Claude saves the session
+    const t = d.termsById[S.active.slice(2)];
+    if (t?.sid && known.has(t.sid)) { S.active = t.sid; lsSet('active', t.sid); }
+  }
+  syncTerms(d);
+}
+const byId = id => S.data?.sessions.find(s => s.id === id);
+
+// ---------------- "done" and "needs you" ----------------
+// A session that stops working, or opens a permission prompt / question, while you look elsewhere gets a Windows
+// notification (while this window is open), a count in the window title, and a bold status word in the list.
+const lookingAt = id => S.active === id && document.hasFocus() && !document.hidden;
+function watchSessions(d) {
+  const first = S.prev === null, next = new Map();
+  for (const s of d.sessions) {
+    if (!s.running || s.pseudo) continue;
+    const cur = { busy: s.running.status === 'busy', needs: s.running.waitingFor || null };
+    next.set(s.id, cur);
+    if (first) continue;                                     // what's already true when the page opens isn't news
+    const p = S.prev.get(s.id) || { busy: false, needs: null };   // just started: can still need you right away
+    if (cur.needs && !p.needs) tellUser(s, 'needs');
+    else if (p.busy && !cur.busy && !cur.needs) tellUser(s, 'done');
+  }
+  S.prev = next;
+  for (const id of [...S.unseen]) if (!next.has(id)) S.unseen.delete(id);    // it ended: nothing left to answer
+  showUnseen();
+}
+function tellUser(s, kind) {
+  if (lookingAt(s.id)) return;
+  S.unseen.add(s.id);
+  if (!S.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const a = s.running.activity || {};
+  const body = kind === 'needs' ? `needs you: ${s.running.waitingFor}${a.doing && !/^(thinking|writing)$/.test(a.doing) ? ' · ' + a.doing : ''}`
+    : `ready${a.reply ? ': ' + a.reply : ''}`;
+  try {
+    const n = new Notification(s.title, { body: `${body}\n${baseName(s.cwd)}`, tag: s.id, renotify: true, icon: '/icon-192.png' });
+    n.onclick = () => {
+      window.focus(); n.close();
+      if (S.active !== s.id) setActive(s.id, true);
+      const t = termOf(byId(s.id));
+      if (t?.alive) { S.paneView = 'term'; S.focusTerm = t.id; S.detailKey = null; renderDetail(); }
+      markSeen(s.id);
+    };
+  } catch {}
+}
+function markSeen(id) {
+  if (!S.unseen.delete(id)) return;
+  document.getElementById('it-' + id)?.classList.remove('unseen');
+  showUnseen();
+}
+function showUnseen() {
+  const n = S.unseen.size;
+  document.title = (n ? `(${n}) ` : '') + BASE_TITLE;
+  try { (n ? navigator.setAppBadge?.(n) : navigator.clearAppBadge?.())?.catch?.(() => {}); } catch {}
+}
+window.addEventListener('focus', () => { if (S.active) markSeen(S.active); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && document.hasFocus() && S.active) markSeen(S.active); });
+// Edge asks once; a click is needed before it may ask
+if (S.notify && 'Notification' in window && Notification.permission === 'default') {
+  document.addEventListener('pointerdown', () => { Notification.requestPermission().catch(() => {}); }, { once: true });
+}
+
+// ---------------- formatting ----------------
+const HOME_RE = /^[A-Za-z]:\\Users\\[^\\]+/;
+const shortPath = p => (p || '').replace(HOME_RE, '~');
+const baseName = p => (p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p || '-';
+const fkey = s => (s.cwd || '').toLowerCase();
+const nkey = p => (p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+const inDir = (p, dir) => nkey(p) === nkey(dir) || nkey(p).startsWith(nkey(dir) + '\\');
+const isoMs = s => { const t = Date.parse(s || ''); return isNaN(t) ? 0 : t; };
+const sizeFmt = b => b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+const dayStart = ms => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
+const clock = ms => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+const dateLabel = ms => new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }).toLowerCase();
+const stamp = ms => ms ? new Date(ms).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '-';
+function ago(ms) {
+  const d = (Date.now() - ms) / 1000;
+  if (d < 60) return 'now';
+  if (d < 3600) return Math.floor(d / 60) + 'm';
+  if (d < 86400) return Math.floor(d / 3600) + 'h';
+  return Math.floor(d / 86400) + 'd';
+}
+const daysAgo = ms => Math.round((dayStart(Date.now()) - dayStart(ms)) / 864e5);
+function when(ms) {   // the group header already says which day; the row only adds what it doesn't
+  const days = daysAgo(ms);
+  if (days < 2) return clock(ms);
+  if (days < 7) return new Date(ms).toLocaleDateString(undefined, { weekday: 'short' }).toLowerCase();
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }).toLowerCase();
+}
+function resumeCmd(s) {
+  const extra = (S.data?.settings?.extraArgs || '').trim();
+  return `cd /d "${s.cwd}" && claude --resume ${s.id}${extra ? ' ' + extra : ''}`;
+}
+function state(s) {
+  if (s.running?.waitingFor) return { key: 'wait', word: 'needs you' };                      // a permission prompt or question is open
+  if (s.running) return s.running.status === 'busy' ? { key: 'run', word: 'running' } : { key: 'wait', word: 'ready' };   // ready = done, your turn
+  if (s.closedAt && !s.hidden) return { key: 'closed', word: 'closed' };
+  return { key: 'off', word: 'not running' };
+}
+
+// ---------------- what to show ----------------
+const onTop = s => !!s.running || (!!s.closedAt && !s.hidden);
+const eligible = s => S.showAll || s.running || s.pinned || s.closedAt || s.term || (!s.auto && s.prompts > 0);
+const termOf = s => s && s.term ? S.data.termsById[s.term] : null;
+const extName = () => (S.data?.settings?.terminal || '').startsWith('wt') ? 'terminal' : 'cmd';
+const inScope = s => S.scope === 'all' || fkey(s) === S.scope;
+function matchesQ(s) {
+  const terms = S.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return true;
+  const hay = [s.title, s.aiTitle, s.firstPrompt, s.lastPrompt, s.cwd, s.branch, s.id].join(' ').toLowerCase();
+  return terms.every(t => hay.includes(t)) || !!ftHit(s);
+}
+// full-text: what was said in the sessions (server-side, from 3 characters on)
+const ftHit = s => S.ft && S.ft.q === S.q.trim() ? S.ft.hits.get(s.id) : null;
+let ftTimer;
+function fullText() {
+  clearTimeout(ftTimer);
+  const q = S.q.trim();
+  if (q.length < 3) { S.ft = null; return; }
+  ftTimer = setTimeout(async () => {
+    try {
+      const r = await api('/api/search?q=' + encodeURIComponent(q));
+      if (S.q.trim() !== q) return;
+      S.ft = { q, hits: new Map(r.hits.map(h => [h.id, h.snippet])), indexed: r.indexed };
+      renderList();
+    } catch {}
+  }, 300);
+}
+function folders() {
+  const map = new Map();
+  for (const s of S.data.sessions) {
+    if (!eligible(s) || (s.hidden && !s.running) || s.attempt) continue;   // attempt copies aren't folders of their own
+    const k = fkey(s);
+    const f = map.get(k) || { key: k, path: s.cwd, count: 0, open: 0, last: 0, latest: null };
+    f.count++;
+    if (s.running) f.open++;
+    if (s.lastActive > f.last) { f.last = s.lastActive; f.latest = s; }
+    map.set(k, f);
+  }
+  const list = [...map.values()].sort((a, b) => b.last - a.last);
+  const seen = new Map();
+  for (const f of list) { const n = baseName(f.path).toLowerCase(); seen.set(n, (seen.get(n) || 0) + 1); }
+  for (const f of list) {   // folders that share a name get their parent added
+    const parts = (f.path || '').replace(/[\\/]+$/, '').split(/[\\/]/);
+    f.name = seen.get(baseName(f.path).toLowerCase()) > 1 ? parts.slice(-2).join('\\') : baseName(f.path);
+  }
+  return list;
+}
+function groups() {
+  const out = [];
+  if (!S.showHidden) {                                 // parallel attempts on top, one group each, attempt 1 first
+    for (const g of S.data.attempts || []) {
+      const items = S.data.sessions.filter(s => s.attempt?.gid === g.id && matchesQ(s)).sort((a, b) => a.attempt.n - b.attempt.n);
+      const first = (g.prompt || '').split('\n')[0];
+      if (items.length) out.push({ key: 'att:' + g.id, label: `attempts · ${first.length > 40 ? first.slice(0, 39) + '…' : first}`, items, gid: g.id, title: g.repo });
+    }
+  }
+  const all = S.data.sessions.filter(s => !s.attempt && inScope(s) && matchesQ(s));
+  if (!S.showHidden) {
+    const busyFirst = s => s.running.status === 'busy' ? 0 : 1;
+    const running = all.filter(s => s.running).sort((a, b) => busyFirst(a) - busyFirst(b) || b.lastActive - a.lastActive);
+    const closed = all.filter(s => !s.running && s.closedAt && !s.hidden).sort((a, b) => b.closedAt - a.closedAt);
+    if (running.length) out.push({ key: 'running', label: 'open', items: running });
+    if (closed.length) out.push({ key: 'closed', label: 'closed', items: closed });
+  }
+  const rest = all.filter(s => !onTop(s) && eligible(s) && (S.showHidden ? s.hidden : !s.hidden)).sort((a, b) => b.lastActive - a.lastActive);
+  if (!S.showHidden) {
+    const pinned = rest.filter(s => s.pinned);
+    if (pinned.length) out.push({ key: 'pinned', label: 'pinned', items: pinned });
+  }
+  const year = new Date().getFullYear();
+  let cur = null;
+  for (const s of rest) {   // today, yesterday, last 7 days, then one group per month
+    if (s.pinned && !S.showHidden) continue;
+    const days = daysAgo(s.lastActive), d = new Date(s.lastActive);
+    const key = days === 0 ? 'today' : days === 1 ? 'yesterday' : days < 7 ? 'week' : 'm' + d.getFullYear() + '-' + d.getMonth();
+    const label = key === 'week' ? 'last 7 days' : key[0] !== 'm' ? key
+      : d.toLocaleDateString(undefined, d.getFullYear() === year ? { month: 'long' } : { month: 'long', year: 'numeric' }).toLowerCase();
+    if (!cur || cur.key !== key) { cur = { key, label, items: [] }; out.push(cur); }
+    cur.items.push(s);
+  }
+  return out;
+}
+
+// ---------------- render ----------------
+function render() {
+  $('#offline').hidden = !S.offline;
+  if (!S.data) return;
+  const fl = folders();
+  if (S.scope !== 'all' && !fl.some(f => f.key === S.scope)) { S.scope = 'all'; lsSet('scope', 'all'); }
+  renderDir(fl);
+  renderList();
+  renderDetail();
+  renderMarks();
+  if (S.menuFor && !byId(S.menuFor)) closeMenu();
+  refreshLog();
+  refreshChanges();
+}
+
+function renderDir(fl) {
+  const opts = '<option value="all">all folders</option>' +
+    fl.map(f => `<option value="${esc(f.key)}">${esc(f.name)} (${f.count})</option>`).join('');
+  if (opts !== S.dirSig) { $('#dir').innerHTML = opts; S.dirSig = opts; }   // don't close an open dropdown needlessly
+  $('#dir').value = S.scope;
+  const folder = fl.find(f => f.key === S.scope);
+  const bar = $('#scopebar');
+  bar.hidden = !folder;
+  if (folder) {
+    const ok = folder.latest?.cwdExists, id = folder.latest?.id || '';
+    bar.innerHTML = `<span class="path" title="${esc(folder.path)}">${esc(shortPath(folder.path))}</span>
+      <button class="tb tb--bare" data-act="task" data-id="${id}" ${ok ? '' : 'disabled'}>+ new task</button>
+      <button class="tb tb--bare" data-act="open-folder" data-id="${id}" ${ok ? '' : 'disabled'}>open folder</button>`;
+  }
+  const extra = S.data.sessions.filter(s => !s.running && !s.pinned && !s.closedAt && (s.auto || s.prompts === 0)).length;
+  const hidden = S.data.sessions.filter(s => s.hidden && !s.running).length;
+  $('#listFoot').innerHTML = S.showHidden
+    ? '<button class="linkbtn" data-act="toggle-hidden">← back to sessions</button>'
+    : [extra || S.showAll ? `<button class="linkbtn" data-act="show-all" title="Sessions with no prompts, and automated runs">${S.showAll ? 'hide empty' : `show ${extra} empty`}</button>` : '',
+       hidden ? `<button class="linkbtn" data-act="toggle-hidden">${hidden} hidden</button>` : ''].join('');
+}
+
+function renderList() {
+  if (S.editing && $('#list .rename')) return;   // don't wipe a name being typed; the list catches up when it's saved
+  const gs = groups();
+  S.order = gs.flatMap(g => g.items.map(s => s.id));
+  if (!S.order.includes(S.active)) { S.active = S.order[0] || null; lsSet('active', S.active); S.follow = true; }
+  const el = $('#list');
+  if (!S.order.length) {
+    el.innerHTML = `<div class="empty-note">${S.q ? `no sessions match "${esc(S.q)}". search covers titles, prompts and folder paths.`
+      : S.showHidden ? 'no hidden sessions.' : 'no sessions here yet.'}</div>`;
+    el.removeAttribute('aria-activedescendant');
+    return;
+  }
+  const scoped = S.scope !== 'all';
+  el.innerHTML = gs.map(g => `
+    <div class="grp ${g.key === 'closed' ? 'grp--closed' : ''} ${g.gid ? 'grp--att' : ''}" ${g.title ? `title="${esc(g.title)}"` : ''}><span class="lbl">${esc(g.label)}</span>
+      ${g.key === 'closed' ? `<span class="grow"></span><button class="tb tb--bare tb--go" data-act="reopen-all">reopen${g.items.length > 1 ? ' all' : ''}</button><button class="tb tb--bare" data-act="dismiss-all">dismiss</button>` : ''}
+      ${g.gid ? `<span class="grow"></span>${armedBtn('discard-attempts', g.gid, 'discard all', 'discard all? click again',
+        'Ends these Claudes and removes their copies of the repo and their branches. Your folder is not touched')}` : ''}</div>
+    ${g.items.map(s => itemHTML(s, scoped)).join('')}`).join('');
+  el.setAttribute('aria-activedescendant', 'it-' + S.active);
+}
+
+// a row is the title, its folder, and one word or time on the right. Everything else lives in the detail pane.
+// running sessions: what Claude is doing right now, or (when it's your turn) the start of its last reply
+function activityText(s) {
+  const r = s.running, a = r?.activity;
+  if (!r || s.pseudo) return null;
+  if (r.waitingFor) return `${r.waitingFor}${a?.doing && !/^(thinking|writing)$/.test(a.doing) ? ' · ' + a.doing : ''}`;   // the status word already says "needs you"
+  return (r.status === 'busy' ? a?.doing : a?.reply) || null;
+}
+
+function itemHTML(s, scoped) {
+  const st = state(s), active = s.id === S.active, marked = S.marked.has(s.id);
+  const term = termOf(s), act = s.bgOnly ? null : activityText(s), queued = term?.alive ? (term.queue || []).length : 0;
+  const hit = ftHit(s), chained = (S.data.chains || []).filter(c => c.after === s.id).length;
+  const sub = [s.attempt ? `attempt ${s.attempt.n}` : scoped ? null : esc(baseName(s.cwd)),
+    s.bg ? `background${s.bg.state ? ' · ' + esc(s.bg.state) : ''}` : null,
+    act ? `<span class="act ${s.running?.waitingFor ? 'needs' : ''}">${esc(act)}</span>` : term?.alive ? 'in app' : null,
+    queued ? `${queued} queued` : null, chained ? `then ${chained} more` : null,
+    hit ? `<span class="hit">${esc(hit)}</span>` : null].filter(Boolean).join(' · ');
+  const subTitle = (s.cwdExists ? s.cwd : s.cwd + ' (folder no longer exists)') + (act ? '\n' + act : '');
+  const closedShown = st.key === 'closed';
+  const right = s.running ? `<span class="age st--${st.key}">${st.word}</span>`
+    : `<span class="age" title="${esc(stamp(closedShown ? s.closedAt : s.lastActive))}">${esc(closedShown ? ago(s.closedAt) : when(s.lastActive))}</span>`;
+  const lead = marked ? '<span class="tick" aria-label="marked">✓</span>' : st.key === 'off' ? '' : `<span class="sq sq--${st.key}" title="${st.word}"></span>`;
+  const name = S.editing === s.id
+    ? `<input class="rename" value="${esc(s.title)}" maxlength="120" spellcheck="false" autocomplete="off" aria-label="New name for this session"
+         placeholder="${esc(s.renamed && s.claudeTitle ? s.claudeTitle : 'empty = claude\'s own title')}" title="Enter to save · Esc to cancel · empty to go back to Claude's title">`
+    : `<span class="name ${s.titleSource === 'prompt' ? 'from-prompt' : ''}" title="${esc(s.title)}">${esc(s.title)}</span>${right}`;
+  return `<div class="item ${active ? 'is-active' : ''} ${S.unseen.has(s.id) ? 'unseen' : ''}" id="it-${s.id}" data-id="${s.id}" role="option" aria-selected="${active}">
+    <span class="lead">${lead}</span>
+    ${name}
+    ${sub ? `<span class="sub ${s.cwdExists ? '' : 'gone'}" title="${esc(subTitle)}">${sub}</span>` : ''}
+  </div>`;
+}
+
+// sessions with a built-in terminal show it; the log and the changes stay one click away
+const paneMode = s => s.bgOnly ? (termOf(s)?.alive ? 'term' : 'bginfo') : s.pseudo ? 'term'
+  : S.paneView === 'changes' ? 'changes' : termOf(s) && S.paneView !== 'log' ? 'term' : 'log';
+
+function renderDetail() {
+  const s = byId(S.active);
+  const el = $('#detail');
+  const setBtn = `<span class="app-btns"><button class="tb tb--bare" data-act="setup" title="CLAUDE.md, custom agents, skills, MCP servers, hooks">claude setup</button>
+    <button class="tb tb--bare set-btn" data-act="settings">settings</button></span>`;
+  if (!s) {
+    el.innerHTML = `<div class="d-bar">${setBtn}</div><div class="placeholder">${S.order.length ? 'select a session' : 'nothing to show'}</div>`;
+    S.detailKey = null;
+    return;
+  }
+  const mode = paneMode(s), key = `${s.id}|${mode}|${s.term || ''}`;
+  if (S.detailKey !== key || !$('#dtitle')) {
+    el.innerHTML = `<div class="d-bar" data-id="${s.id}"><div class="d-title" id="dtitle"></div><div class="d-tools" id="otools"></div><div class="d-acts" id="dacts"></div>${setBtn}</div>
+      <div class="d-info" id="dinfo" ${S.info ? '' : 'hidden'}></div><div class="d-queue" id="dqueue" aria-label="Queued prompts" hidden></div>` + (mode === 'term'
+      ? '<div class="term-host" id="termHost"></div>'
+      : mode === 'bginfo'
+      ? `<div class="bginfo">background agent · ${esc(s.bg.state || 'running')}${s.bg.startedAt ? ' · started ' + esc(stamp(s.bg.startedAt)) : ''}
+           <span>It runs without a window. <b>open here</b> shows it in a terminal in this app (claude attach); closing that terminal leaves it running.
+           <b>end session</b> stops it.</span></div>`
+      : mode === 'changes'
+      ? `<div class="chg" id="chg"><div class="chg-side"><div class="chg-sum" id="chgSum"></div>
+           <div class="chg-files" id="chgFiles" aria-label="Changed files"><div class="placeholder">reading changes…</div></div></div>
+           <div class="chg-diff ${S.wrap ? 'wrap' : ''}" id="chgDiff" tabindex="0" aria-label="Diff"></div></div>`
+      : `<div class="out-wrap"><div class="out ${S.wrap ? '' : 'nowrap'}" id="out" tabindex="0" aria-label="Session log"></div>
+           <button class="tb latest" id="latest" data-act="follow" hidden>↓ latest</button></div>`);
+    S.detailKey = key; S.topSig = null;
+    if (mode === 'term') mountTerm(s.term);
+    else if (mode === 'changes') { S.chg = null; refreshChanges(true); }
+    else if (mode === 'log') { $('#out').addEventListener('scroll', onOutScroll, { passive: true }); paintLog(null); }
+  }
+  const sig = JSON.stringify([s, S.data.settings.extraArgs, S.data.settings.terminal, termOf(s)]);
+  if (sig !== S.topSig) {
+    $('#dtitle').innerHTML = titleHTML(s); $('#dacts').innerHTML = actsHTML(s); $('#dinfo').innerHTML = infoHTML(s);
+    const term = termOf(s), queue = term?.alive ? term.queue || [] : [];
+    const chains = (S.data.chains || []).filter(c => c.after === s.id);
+    $('#dqueue').hidden = !queue.length && !chains.length;
+    $('#dqueue').innerHTML = queue.map((q, i) => `<div class="q-row"><span class="k">${i ? 'then' : 'next'}</span>
+      <span class="t" title="${esc(q.text)}">${esc(q.text.split('\n')[0])}</span>
+      <button class="tb tb--bare" data-act="unqueue" data-q="${q.id}" aria-label="Remove from the queue" title="Remove from the queue">×</button></div>`).join('')
+      + chains.map(c => `<div class="q-row"><span class="k">after</span>
+      <span class="t" title="${esc(c.prompt)}">new task in ${esc(baseName(c.cwd))}${c.where === 'background' ? ' (background)' : ''}: ${esc(c.prompt.split('\n')[0])}</span>
+      <button class="tb tb--bare" data-act="unchain" data-q="${c.id}" aria-label="Cancel the next task" title="Cancel the next task">×</button></div>`).join('');
+    if (S.info && !s.pseudo && !s.bgOnly) loadUsage(s);
+    S.topSig = sig;
+  }
+  renderOutTools();
+}
+
+function titleHTML(s) {
+  const st = state(s);
+  const where = s.attempt ? `${s.attempt.repoName} · attempt ${s.attempt.n} of ${s.attempt.of}` : baseName(s.cwd);
+  return `<span class="st st--${st.key}">[${st.word}]</span><h1 class="d-name" title="${esc(s.title)}">${esc(s.title)}</h1>
+    <span class="dir ${s.cwdExists ? '' : 'bad'}" title="${esc(s.cwdExists ? s.cwd : s.cwd + ' (folder no longer exists)')}">${esc(where)}</span>`;
+}
+
+// the bar holds one thing of each kind: what you're looking at (terminal | log), the open buttons when the session
+// isn't running, ··· for everything you can do to this session (end, details, rename, ...), and settings for the app
+function actsHTML(s) {
+  let open = '';
+  if (!s.running && !s.pseudo) {
+    const verb = s.closedAt && !s.hidden ? 'reopen' : 'open', appDefault = S.data.settings.terminal === 'app';
+    const dis = s.cwdExists ? '' : 'disabled title="Folder no longer exists"';
+    const here = S.data.termsAvailable ? `<button class="tb ${appDefault ? 'tb--go' : ''}" data-act="open-app" ${dis}>${verb} here</button>` : '';
+    const ext = `<button class="tb ${appDefault ? '' : 'tb--go'}" data-act="open-ext" ${dis}>${verb} in ${extName()}</button>`;
+    open = appDefault ? here + ext : ext + here;
+  }
+  if (s.bg && !termOf(s)?.alive) open = `<button class="tb tb--go" data-act="bg-attach" title="Show it in a terminal here (claude attach)">open here</button>`;
+  const keep = s.attempt ? armedBtn('keep-attempt', s.id, `keep attempt ${s.attempt.n}`, `keep ${s.attempt.n}, drop the rest? click again`,
+    `Brings this attempt's changes into ${s.attempt.repo} as staged, uncommitted changes. Then all the attempts end and their copies go`, 'tb tb--go') : '';
+  return `${open}${keep}
+    <button class="tb" data-act="menu" aria-haspopup="menu" aria-label="Session actions" title="End, details, rename, pin, delete… (same as right-click)">···</button>`;
+}
+
+// a button that needs a second click: the first one arms it (red, says what will happen) for 4 seconds.
+// The armed state lives in S, so a re-render while it's armed keeps it armed.
+function armedBtn(act, key, label, confirm, title, cls = 'tb tb--bare') {
+  const on = S.armed?.k === act + ':' + key && Date.now() < S.armed.until;
+  return `<button class="${cls} ${on ? 'tb--warn' : ''}" data-act="${act}" data-key="${esc(key)}" data-confirm="1" title="${esc(title)}">${esc(on ? confirm : label)}</button>`;
+}
+
+function infoHTML(s) {
+  const term = termOf(s), pid = s.running?.pid ?? (term?.alive ? term.pid : null);
+  const source = s.entrypoint === 'claude-desktop' ? 'desktop app' : s.entrypoint && s.entrypoint !== 'cli' ? s.entrypoint : null;
+  const rows = [
+    ['folder', `<span title="${esc(s.cwd)}">${esc(s.cwd)}</span>${s.cwdExists ? '' : ' (missing)'}`, !s.cwdExists],
+    s.branch && s.branch !== 'HEAD' ? ['branch', esc(s.branch)] : null,
+    s.pseudo ? null : ['prompts', s.prompts],
+    ['started', esc(stamp(s.pseudo ? s.lastActive : isoMs(s.created)))],
+    s.pseudo ? null : ['last active', esc(stamp(s.lastActive))],
+    pid ? ['pid', esc(pid)] : null,
+    term && !term.alive ? ['terminal', `exited${term.exitCode != null ? ` (code ${esc(term.exitCode)})` : ''}`] : null,
+    source ? ['source', esc(source)] : null,
+    s.pseudo ? null : ['session', `<span title="${esc(s.id)}">${esc(s.id)}</span>`],
+    ...usageRows(s),
+    s.pseudo ? null : ['log size', sizeFmt(s.size)],
+  ].filter(Boolean);
+  const note = s.pseudo ? 'listed as a session after your first prompt' : s.aiTitle && s.aiTitle !== s.title ? 'claude\'s title: ' + s.aiTitle : '';
+  return `<button class="tb tb--bare d-hide" data-act="info" title="Hide details (i)">hide</button>
+    ${note ? `<div class="d-note">${esc(note)}</div>` : ''}
+    <div class="d-meta">${rows.map(([k, v, bad]) => `<div class="kv"><span class="k">${k}</span><span class="v ${bad ? 'bad' : ''}">${v}</span></div>`).join('')}</div>
+    ${s.pseudo ? '' : `<div class="d-cmd"><code title="${esc(resumeCmd(s))}">${esc(resumeCmd(s))}</code><button class="tb tb--bare" data-act="copy-cmd">copy</button></div>`}
+    ${s.firstPrompt ? `<div class="d-first"><span class="k">first prompt</span><pre>${esc(s.firstPrompt)}</pre></div>` : ''}`;
+}
+
+// tokens: in = input + cache writes, out = output; context = how much the conversation fills now (the last reply's input)
+const tok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n || 0);
+function usageRows(s) {
+  const u = S.usage?.[s.id]?.data;
+  if (!u || s.pseudo || s.bgOnly || !u.out) return [];
+  return [['tokens', `<span title="cache reads: ${tok(u.cache)}">${tok(u.in)} in · ${tok(u.out)} out</span>`],
+          ['context', `${tok(u.ctx)}${u.model ? ` <span class="dim">${esc(u.model)}</span>` : ''}`]];
+}
+async function loadUsage(s) {
+  S.usage = S.usage || {};
+  const have = S.usage[s.id];
+  if (have && (have.size === s.size || have.busy)) return;
+  S.usage[s.id] = { ...have, busy: true };
+  try {
+    const data = await api('/api/usage?id=' + encodeURIComponent(s.id));
+    S.usage[s.id] = { data, size: s.size };
+    if (S.active === s.id && $('#dinfo')) $('#dinfo').innerHTML = infoHTML(byId(s.id) || s);
+  } catch { S.usage[s.id] = { size: s.size }; }
+}
+
+function setInfo(on) {
+  S.info = on; lsSet('info', on);
+  const p = $('#dinfo');
+  if (p) p.hidden = !on;
+  const s = byId(S.active);
+  if (on && s && !s.pseudo && !s.bgOnly) loadUsage(s);
+}
+
+// terminal | log switch for a session with a built-in terminal. Nothing when there is nothing to choose.
+function renderOutTools() {
+  const el = $('#otools'), s = byId(S.active);
+  if (!el || !s) return;
+  const mode = $('#termHost') ? 'term' : $('#chg') ? 'changes' : 'log';
+  const tabs = (termOf(s) ? [['term', 'terminal']] : []).concat([['log', 'log'], ['changes', 'changes']]);
+  const h = s.pseudo || s.bgOnly ? '' : `<span class="tabs">${tabs.map(([k, label]) =>
+    `<button class="tb tb--bare ${mode === k ? 'is-on' : ''}" data-act="pane-${k}" aria-pressed="${mode === k}">${label}</button>`).join('')}</span>`;
+  if (el.innerHTML !== h) el.innerHTML = h;
+}
+
+const renderFollow = () => { const b = $('#latest'); if (b) b.hidden = S.follow; };
+
+// ---------------- built-in terminal (xterm.js <-> pseudo console on the server) ----------------
+const CAMPBELL = {   // Windows Terminal's default scheme, so Claude looks exactly like it does in your windows
+  background: '#0c0c0c', foreground: '#cccccc', cursor: '#ffffff', cursorAccent: '#0c0c0c', selectionBackground: '#264f78',
+  black: '#0c0c0c', red: '#c50f1f', green: '#13a10e', yellow: '#c19c00', blue: '#0037da', magenta: '#881798', cyan: '#3a96dd', white: '#cccccc',
+  brightBlack: '#767676', brightRed: '#e74856', brightGreen: '#16c60c', brightYellow: '#f9f1a5', brightBlue: '#3b78ff',
+  brightMagenta: '#b4009e', brightCyan: '#61d6d6', brightWhite: '#f2f2f2',
+};
+const XT = new Map();   // terminal id -> { xt, fit, wrap, ws, opened, gone }
+
+function ensureXterm(id) {
+  let t = XT.get(id);
+  if (t) return t;
+  if (typeof window.Terminal !== 'function' || !window.FitAddon) return null;
+  const xt = new Terminal({ fontFamily: '"Cascadia Mono", Consolas, monospace', fontSize: 16, lineHeight: 1.12, cursorBlink: true,
+    cursorStyle: 'bar', cursorWidth: 2, cursorInactiveStyle: 'bar',   // a thin bar, like Windows Terminal's default
+    scrollback: 10000, allowProposedApi: true, theme: CAMPBELL, drawBoldTextInBrightColors: false });
+  const fit = new FitAddon.FitAddon();
+  xt.loadAddon(fit);
+  try { xt.loadAddon(new Unicode11Addon.Unicode11Addon()); xt.unicode.activeVersion = '11'; } catch {}
+  try { xt.loadAddon(new WebLinksAddon.WebLinksAddon()); } catch {}
+  const wrap = document.createElement('div');
+  wrap.className = 'term-wrap';
+  t = { id, xt, fit, wrap, ws: null, opened: false, gone: false };
+  xt.attachCustomKeyEventHandler(e => termKeys(t, e));
+  xt.onData(d => termSend(t, { t: 'i', d }));
+  xt.onResize(({ cols, rows }) => { termSend(t, { t: 'r', cols, rows }); if (t.wrap.isConnected) renderOutTools(); });
+  // the queue strip or details panel above it changes the terminal's room; refit (not while dragging the list edge)
+  new ResizeObserver(() => { if (t.wrap.isConnected && !document.body.classList.contains('resizing')) fitTerm(t); }).observe(wrap);
+  // a screenshot pasted (Ctrl+V) or files dropped here: saved by the server, and their path typed into Claude's prompt
+  const addFiles = async files => {
+    const paths = [];
+    for (const f of files) {
+      if (f.size > 25e6) { say(`${f.name}: files up to 25 MB`, 'err'); continue; }
+      try {
+        const r = await fetch('/api/upload?name=' + encodeURIComponent(f.name || 'pasted.png'),
+          { method: 'POST', headers: { 'X-Dashboard': '1', 'Content-Type': 'application/octet-stream' }, body: f });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || 'upload failed');
+        paths.push(j.path);
+      } catch (e) { say(`${f.name}: ${e.message}`, 'err'); }
+    }
+    if (!paths.length) return;
+    termSend(t, { t: 'i', d: '\x1b[200~' + paths.map(p => /\s/.test(p) ? `"${p}"` : p).join(' ') + ' \x1b[201~' });
+    say(paths.length > 1 ? `${paths.length} files added to the prompt` : `added to the prompt: ${baseName(paths[0])}`);
+    t.xt.focus();
+  };
+  wrap.addEventListener('paste', e => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) { e.preventDefault(); e.stopPropagation(); addFiles(files); }
+  }, true);
+  wrap.addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); wrap.classList.add('drop'); } });
+  wrap.addEventListener('dragleave', () => wrap.classList.remove('drop'));
+  wrap.addEventListener('drop', e => {
+    wrap.classList.remove('drop');
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
+  XT.set(id, t);
+  termConnect(t);
+  return t;
+}
+
+function termConnect(t) {
+  if (t.gone || !S.data) return;
+  const ws = new WebSocket(`ws://${location.hostname}:${S.data.wsPort}/term/${t.id}?token=${S.data.wsToken}`);
+  ws.binaryType = 'arraybuffer';
+  t.ws = ws;
+  ws.onopen = () => { t.xt.reset(); fitTerm(t, true); };     // the server replays the screen, then live output
+  ws.onmessage = ev => {
+    if (typeof ev.data !== 'string') return t.xt.write(new Uint8Array(ev.data));
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.t === 'exit') { t.xt.write(`\r\n\x1b[90m[claude exited${m.code != null ? ` with code ${m.code}` : ''}]\x1b[0m\r\n`); load(true); }
+    } catch {}
+  };
+  ws.onclose = ev => {
+    if (t.ws === ws) t.ws = null;
+    if (!t.gone && ev.code !== 4403 && ev.code !== 4404) setTimeout(() => { if (!t.ws && XT.has(t.id)) termConnect(t); }, 2000);
+  };
+}
+
+function termSend(t, msg) { if (t.ws && t.ws.readyState === 1) t.ws.send(JSON.stringify(msg)); }
+
+function fitTerm(t, announce) {
+  if (!t.opened || !t.wrap.isConnected) return;
+  try { t.fit.fit(); } catch {}
+  if (announce) termSend(t, { t: 'r', cols: t.xt.cols, rows: t.xt.rows });
+}
+
+function termKeys(t, e) {
+  if (e.type !== 'keydown') return true;
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey && !e.altKey && k === 'c' && (e.shiftKey || t.xt.hasSelection())) {   // copy, like Windows Terminal
+    navigator.clipboard.writeText(t.xt.getSelection()).then(() => say('copied')).catch(() => {});
+    t.xt.clearSelection();
+    return false;
+  }
+  if (e.ctrlKey && !e.altKey && k === 'v') return false;                              // browser pastes; xterm sends it
+  if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey) { termSend(t, { t: 'i', d: '\x1b\r' }); return false; } // new line in the prompt
+  return true;
+}
+
+function mountTerm(id) {
+  const host = $('#termHost');
+  if (!host) return;
+  const t = ensureXterm(id);
+  if (!t) {
+    host.innerHTML = `<div class="term-msg">the terminal component didn't load (it comes from cdn.jsdelivr.net, so it needs internet once).
+      reload when you're online, or use "open in ${extName()}".</div>`;
+    return;
+  }
+  host.appendChild(t.wrap);
+  if (!t.opened) {
+    t.xt.open(t.wrap);
+    t.opened = true;
+    try {                                              // GPU renderer: crisp block/box glyphs, smooth redraws
+      const gl = new WebglAddon.WebglAddon();
+      gl.onContextLoss(() => gl.dispose());
+      t.xt.loadAddon(gl);
+    } catch {}                                         // falls back to the built-in renderer
+  }
+  requestAnimationFrame(() => fitTerm(t, true));
+  if (S.focusTerm === id) { S.focusTerm = null; setTimeout(() => t.xt.focus(), 40); }
+}
+
+function syncTerms(d) {   // forget terminals the server no longer has
+  for (const [id, t] of XT) {
+    if (d.termsById[id]) continue;
+    t.gone = true;
+    try { t.ws?.close(); } catch {}
+    t.xt.dispose(); t.wrap.remove(); XT.delete(id);
+  }
+}
+
+function fitShownTerm() {
+  const w = $('#termHost .term-wrap');
+  const t = w && [...XT.values()].find(x => x.wrap === w);
+  if (t) fitTerm(t);
+}
+// while the list is being dragged, Claude's screen is resized once at the end, not on every pixel
+new ResizeObserver(() => { if (!document.body.classList.contains('resizing')) fitShownTerm(); }).observe($('#detail'));
+
+function paintLog(savedScroll) {
+  const out = $('#out');
+  if (!out) return;
+  const s = byId(S.active);
+  renderFollow();
+  if (!s || S.logFor !== s.id || !S.log) { out.innerHTML = '<div class="placeholder">reading log…</div>'; return; }
+  const evs = S.log.events;
+  if (!evs.length) { out.innerHTML = '<div class="placeholder">no conversation in this log yet</div>'; return; }
+  let html = '', lastDay = null, lastMin = null;
+  for (const e of evs) {
+    const ms = isoMs(e.ts);
+    if (ms) {
+      const d0 = dayStart(ms);
+      if (d0 !== lastDay) { html += `<div class="day-sep">-- ${esc(dateLabel(ms))} --</div>`; lastDay = d0; lastMin = null; }
+    }
+    const t = ms ? clock(ms) : '';
+    const ts = t && t !== lastMin ? t : '';
+    if (t) lastMin = t;
+    html += evHTML(e, ts);
+  }
+  if (s.running) html += '<span class="cursor" aria-hidden="true"></span>';
+  out.innerHTML = html;
+  S.progScrollAt = performance.now();
+  if (S.follow) out.scrollTop = out.scrollHeight;
+  else if (savedScroll != null) out.scrollTop = savedScroll;
+}
+
+// ---------------- log rendering: Claude Code's terminal look ----------------
+// one line of a session log
+function evHTML(e, ts) {
+  let cls, mk, tx;
+  if (e.k === 'prompt') { cls = 'ev-p'; mk = '&gt;'; tx = esc(e.text); }
+  else if (e.k === 'tool') {
+    cls = 'ev-c' + (e.failed ? ' fail' : ''); mk = '●';
+    const shell = /^(bash|powershell|monitor)$/i.test(e.name);
+    tx = `<b>${esc(e.name)}</b>${e.text ? `(${shell ? hl(e.text, true) : esc(e.text)})` : ''}`;
+  }
+  else if (e.k === 'error') { cls = 'ev-e'; mk = '⎿'; tx = esc(e.text); }
+  else { cls = 'ev-t'; mk = '●'; tx = md(e.text); }
+  return `<div class="ev ${cls}"><span class="ts">${ts}</span><span class="mk">${mk}</span><span class="tx">${tx}</span></div>`;
+}
+
+// code & command highlighting: keywords (incl. PLC Structured Text and SQL), variables, strings, numbers, comments
+const KEYWORDS = ('if else elif elseif then fi for foreach while do done in function def return class import from try catch except ' +
+  'finally switch case const let var new await async true false null none with as lambda yield break continue param begin end ' +
+  'and or not select where order group by insert update delete into values join on elsif end_if end_for end_while end_case ' +
+  'end_repeat repeat until var_input var_output var_in_out var_temp end_var function_block end_function_block program exit')
+  .split(' ').flatMap(k => [k, k.toUpperCase()]).join('|');
+const TOKEN = {
+  com: String.raw`\/\/[^\n]*|\(\*[^\n]*?\*\)|(?<![^\s])#(?![A-Za-z_{!])[^\n]*`,
+  str: String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'`,
+  vr: String.raw`\$\{[^}\n]*\}|\$(?:env:|script:|global:)?[A-Za-z_]\w*|%[A-Za-z_]\w*%|#[A-Za-z_]\w*`,
+  num: String.raw`\b\d+(?:\.\d+)?\b`,
+  kw: String.raw`\b(?:${KEYWORDS})\b`,
+  flag: String.raw`(?<![\w-])--?[A-Za-z][\w-]*`,
+};
+const tokenRe = (extra, comExtra) => new RegExp(extra + ['com', 'str', 'vr', 'num', 'kw', 'flag']
+  .map(k => `(?<${k}>${TOKEN[k]}${k === 'com' && comExtra ? '|' + comExtra : ''})`).join('|'), 'g');
+// code blocks also know SQL "-- comments"; in commands "--" starts a flag instead
+const CODE_RE = tokenRe('', String.raw`(?<![^\s])--\s[^\n]*`);
+const SHELL_RE = tokenRe(String.raw`(?<cmd>(?<=^\s*|[;|(]\s*|&&\s*)[A-Za-z_][\w.\-]*(?=\s|$))|`);
+function hl(code, shell) {
+  let out = '', last = 0;
+  for (const m of code.matchAll(shell ? SHELL_RE : CODE_RE)) {
+    const g = m.groups;
+    const cls = g.cmd ? 'cmd' : g.com ? 'com' : g.str ? 'str' : g.vr ? 'var' : g.num ? 'num' : g.kw ? 'kw' : 'flag';
+    out += esc(code.slice(last, m.index)) + `<span class="s-${cls}">${esc(m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(code.slice(last));
+}
+
+// markdown, the way Claude Code renders it in a terminal
+function mdInline(s) {
+  // park code spans first so **bold `with code` inside** still works, then put them back coloured
+  const codes = [];
+  const parked = s.replace(/`([^`\n]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  return esc(parked)
+    .replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^\w*])\*([^*\s][^*\n]*?)\*(?![\w*])/g, '$1<i>$2</i>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<u>$1</u> <span class="md-dim">($2)</span>')
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => `<span class="md-code">${esc(codes[+i])}</span>`);
+}
+function md(text) {
+  const out = [];
+  let code = null;
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      if (code) { out.push(`<div class="md-pre">${code.map(l => hl(l, false)).join('\n')}</div>`); code = null; }
+      else code = [];
+      continue;
+    }
+    if (code) { code.push(line); continue; }
+    let m;
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) out.push(`<span class="md-h${m[1].length === 1 ? ' md-h1' : ''}">${mdInline(m[2])}</span>`);
+    else if (/^\s*\|.*\|\s*$/.test(line)) out.push(/^[\s|:-]+$/.test(line) ? `<span class="md-dim">${esc(line)}</span>`
+      : mdInline(line).replace(/\|/g, '<span class="md-dim">|</span>'));
+    else if ((m = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/))) out.push(`${m[1]}<span class="md-dim">${esc(m[2] === '*' || m[2] === '+' ? '-' : m[2])}</span> ${mdInline(m[3])}`);
+    else if ((m = line.match(/^>\s?(.*)$/))) out.push(`<span class="md-quote">${mdInline(m[1])}</span>`);
+    else out.push(mdInline(line));
+  }
+  if (code) out.push(`<div class="md-pre">${code.map(l => hl(l, false)).join('\n')}</div>`);
+  // a block element already breaks the line; drop the newline that would follow it
+  return out.join('\n').replace(/<\/div>\n/g, '</div>').replace(/\n<div class="md-pre">/g, '<div class="md-pre">');
+}
+
+function onOutScroll(e) {
+  const o = e.currentTarget;
+  const atBottom = o.scrollHeight - o.scrollTop - o.clientHeight < 24;
+  if (atBottom !== S.follow) { S.follow = atBottom; renderFollow(); }
+}
+
+async function refreshLog(force) {
+  const s = byId(S.active);
+  if (!s || s.pseudo || S.logBusy || !$('#out')) return;     // the terminal pane shows itself; no log needed
+  if (!force && S.logFor === s.id && S.logSize === s.size) return;
+  S.logBusy = true;
+  const id = s.id, size = s.size;
+  try {
+    const r = await api('/api/log?limit=400&id=' + encodeURIComponent(id));
+    if (id === S.active) {
+      const out = $('#out');
+      const saved = out && S.logFor === id ? out.scrollTop : null;
+      S.log = r; S.logFor = id; S.logSize = size;
+      paintLog(saved);
+    }
+  } catch (e) {
+    if (id === S.active && $('#out')) $('#out').innerHTML = `<div class="placeholder">couldn't read the log: ${esc(e.message)}</div>`;
+    S.logFor = id; S.logSize = size;
+  } finally {
+    S.logBusy = false;
+    if (S.active && S.active !== id) refreshLog();   // selection moved while loading
+  }
+}
+
+// ---------------- changes: what a session did to files ----------------
+async function refreshChanges(force) {
+  const s = byId(S.active);
+  if (!s || s.pseudo || !$('#chg') || S.chgBusy) return;
+  if (!force && S.chg?.for === s.id && S.chg.size === s.size) return;   // a running session's log grows: look again
+  S.chgBusy = true;
+  const id = s.id, size = s.size;
+  try {
+    const r = await api('/api/changes?id=' + encodeURIComponent(id));
+    if (id !== S.active || !$('#chg')) return;
+    S.chg = { for: id, size, data: r };
+    if (!r.files.some(f => f.path === S.chgFile)) S.chgFile = (r.files.find(f => f.inside) || r.files[0])?.path || null;
+    paintChanges();
+    loadDiff();
+  } catch (e) {
+    if (id === S.active && $('#chgFiles')) $('#chgFiles').innerHTML = `<div class="placeholder">couldn't read the changes: ${esc(e.message)}</div>`;
+  } finally {
+    S.chgBusy = false;
+    if (S.active !== id) refreshChanges(true);
+  }
+}
+
+function paintChanges() {
+  const r = S.chg?.data;
+  if (!r || !$('#chgFiles')) return;
+  const mine = r.files.filter(f => f.inside), other = r.files.filter(f => !f.inside);
+  $('#chgSum').innerHTML = mine.length
+    ? `<span>${mine.length} file${mine.length > 1 ? 's' : ''} · <span class="n"><span class="p">+${r.plus}</span> <span class="m">−${r.minus}</span></span></span>
+       <span class="grow"></span><button class="tb" data-act="review" title="Start another Claude that reviews these changes (read-only, plan first)">review…</button>`
+    : '<span>no changes in this folder</span>';
+  const row = f => {
+    const parts = f.rel.split(/[\\/]/), nm = parts.pop(), dir = parts.join('\\');
+    return `<button class="chg-f ${f.path === S.chgFile ? 'is-on' : ''}" data-path="${esc(f.path)}" title="${esc(f.path)} (${f.status})">
+      <span class="k-${f.status}">${f.status[0].toUpperCase()}</span>
+      <span class="nm"><b>${esc(nm)}</b>${dir ? ` <span class="dir">${esc(dir)}</span>` : ''}</span>
+      <span class="n">${f.binary ? 'binary' : `<span class="p">+${f.plus}</span> <span class="m">−${f.minus}</span>`}</span></button>`;
+  };
+  $('#chgFiles').innerHTML = !r.files.length
+    ? '<div class="placeholder">this session hasn\'t changed any files. changes made by shell commands aren\'t tracked.</div>'
+    : mine.map(row).join('') + (other.length ? `<div class="chg-grp" title="Claude's notes and scratch files">outside this folder</div>` + other.map(row).join('') : '');
+}
+
+let diffFor = null;
+async function loadDiff() {
+  const el = $('#chgDiff'), s = byId(S.active), path = S.chgFile;
+  if (!el || !s) return;
+  if (!path) { el.innerHTML = ''; return; }
+  const key = `${s.id}|${path}|${S.chg?.size}`;
+  if (diffFor === key) return;
+  const same = diffFor?.startsWith(`${s.id}|${path}|`), top = el.scrollTop;
+  diffFor = key;
+  try {
+    const r = await api(`/api/diff?id=${encodeURIComponent(s.id)}&path=${encodeURIComponent(path)}`);
+    if (diffFor !== key || !$('#chgDiff')) return;
+    el.innerHTML = r.binary ? '<div class="placeholder">binary file: no line diff</div>'
+      : r.diff == null ? '<div class="placeholder">too big for a line diff</div>'
+      : r.diff ? diffHTML(r.diff) : '<div class="placeholder">no difference</div>';
+    el.scrollTop = same ? top : 0;
+  } catch (e) { el.innerHTML = `<div class="placeholder">${esc(e.message)}</div>`; diffFor = null; }
+}
+
+// unified diff, with the line numbers of the file as it is now
+function diffHTML(text) {
+  let n = 0;
+  return text.split('\n').map(l => {
+    if (l.startsWith('@@')) {
+      n = +(l.match(/\+(\d+)/)?.[1] || 1);
+      return `<div class="dl dh">${esc(l)}</div>`;
+    }
+    const c = l[0], num = c === '-' ? '' : n++;
+    return `<div class="dl ${c === '+' ? 'da' : c === '-' ? 'dd' : ''}"><span class="ln">${num}</span><span>${esc(l) || ' '}</span></div>`;
+  }).join('');
+}
+
+// ---------------- parallel attempts ----------------
+async function keepAttempt(id) {
+  const s = byId(id);
+  if (!s?.attempt) return;
+  const { gid, n, repoName } = s.attempt;
+  say(`keeping attempt ${n}: ending the attempts, bringing its changes in…`);
+  try {
+    const r = await api('/api/attempts', { group: gid, action: 'keep', n });
+    const bad = r.problems?.length;
+    say(`kept attempt ${n}${r.stat ? ` (${r.stat.trim()})` : ''}: it's in ${repoName}, staged, not committed` + (bad ? '. ' + r.problems.join(' · ') : ''), bad ? 'err' : 'ok');
+  } catch (e) { say(e.message, 'err'); }
+  load(true);
+}
+
+async function discardAttempts(gid) {
+  say('discarding the attempts…');
+  try {
+    const r = await api('/api/attempts', { group: gid, action: 'discard' });
+    say(r.problems?.length ? r.problems.join(' · ') : 'attempts discarded: their copies and branches are gone', r.problems?.length ? 'err' : 'ok');
+  } catch (e) { say(e.message, 'err'); }
+  load(true);
+}
+
+async function reviewSession(id) {
+  try {
+    const r = await api('/api/review', { id });
+    openTask(r.cwd, { prompt: r.prompt, mode: 'plan' });
+    say('a review task, ready to start: check it and press start');
+  } catch (e) { say(e.message, 'err'); }
+}
+
+function setActive(id, scroll) {
+  if (!id || id === S.active) return;
+  S.active = id; lsSet('active', id);
+  S.follow = true; S.paneView = 'term';
+  if (document.hasFocus()) markSeen(id);
+  document.querySelectorAll('.item.is-active').forEach(el => { el.classList.remove('is-active'); el.setAttribute('aria-selected', 'false'); });
+  const el = document.getElementById('it-' + id);
+  if (el) {
+    el.classList.add('is-active'); el.setAttribute('aria-selected', 'true');
+    $('#list').setAttribute('aria-activedescendant', el.id);
+    if (scroll) el.scrollIntoView({ block: 'nearest' });
+  }
+  renderDetail();
+  refreshLog(true);
+}
+
+function renderMarks() {
+  for (const id of [...S.marked]) { const s = byId(id); if (!s || s.running || s.pseudo) S.marked.delete(id); }
+  const el = $('#marks'), n = S.marked.size;
+  el.hidden = n === 0;
+  if (n) el.innerHTML = `${n} marked<span class="grow"></span><button class="tb tb--go" data-act="resume-marked">resume ${n}</button><button class="tb tb--bare" data-act="clear-marks">clear</button>`;
+}
+
+// ---------------- actions ----------------
+let msgTimer;
+function say(text, kind = 'ok') {
+  const dlgOpen = document.querySelector('dialog[open]');
+  if (dlgOpen) {                                        // a dialog covers the page; answer inside it
+    const m = dlgOpen.querySelector('.dlg-msg');
+    m.textContent = text; m.className = 'dlg-msg ' + kind;
+    clearTimeout(say.dlgTimer);
+    say.dlgTimer = setTimeout(() => { m.textContent = ''; }, kind === 'err' ? 8000 : 2500);
+    return;
+  }
+  const el = $('#msg'), bar = $('.d-bar');
+  if (bar) el.parentElement.style.top = Math.round(bar.getBoundingClientRect().bottom + 8) + 'px';   // the bar wraps when narrow
+  el.textContent = text; el.className = 'msg ' + kind;
+  clearTimeout(msgTimer);
+  msgTimer = setTimeout(() => { el.textContent = ''; el.className = 'msg'; }, kind === 'err' ? 8000 : 4000);
+}
+
+// where: 'app' (built-in terminal) | 'external' (cmd / Windows Terminal) | undefined (= the "open sessions in" setting)
+async function resume(ids, where) {
+  ids = ids.filter(id => { const s = byId(id); return s && !s.pseudo && (!s.running || (where === 'app' && termOf(s)?.alive)); });
+  if (!ids.length) return;
+  const one = ids.length === 1 ? byId(ids[0])?.title : null;
+  say(one ? `opening "${one}"…` : `opening ${ids.length} sessions…`);
+  try {
+    const r = await api('/api/resume', { ids, where });
+    const n = r.opened.length;
+    if (r.errors.length) say(r.errors.join(' · '), 'err');
+    else say(n === 1 ? `opened "${byId(r.opened[0])?.title}" ${r.inApp ? 'here' : `in a new ${extName()} window`}` : `opened ${n} sessions`);
+    ids.forEach(id => S.marked.delete(id));
+    renderMarks(); renderList();
+    if (r.inApp && n) {                                // show the (first) new terminal and put the cursor in it
+      S.focusTerm = r.terms[r.opened[0]];
+      await load(true);
+      if (S.active !== r.opened[0]) setActive(r.opened[0], true);
+      else { S.paneView = 'term'; S.detailKey = null; renderDetail(); }
+      return;
+    }
+  } catch (e) { say(`couldn't open ${one ? '"' + one + '"' : 'the sessions'}: ${e.message}`, 'err'); }
+  setTimeout(() => load(true), 2500);
+}
+
+async function newSession(id, where) {
+  const s = byId(id);
+  if (!s) return;
+  try {
+    const r = await api('/api/new', { id, where });
+    if (!r.term) { say(`starting a new session in ${baseName(s.cwd)} (${extName()} window)`); return load(true); }
+    say(`new session in ${baseName(s.cwd)}. type your first prompt`);
+    S.focusTerm = r.term.id;
+    await load(true);
+    setActive('t:' + r.term.id, true);
+  } catch (e) { say(e.message, 'err'); }
+}
+
+// ending an alive terminal is confirmed in the menu ("end session", second click) before it gets here
+async function closeTerm(id) {
+  const term = S.data.termsById[id];
+  if (!term) return;
+  try {
+    await api('/api/term/close', { term: id });
+    say(term.alive ? 'ending the session…' : 'terminal dismissed');
+  } catch (e) { say(e.message, 'err'); }
+  setTimeout(() => load(true), term.alive ? 1500 : 50);
+}
+
+async function post(path, body, ok) {
+  try { await api(path, body); if (ok) say(ok); load(true); }
+  catch (e) { say(e.message, 'err'); }
+}
+
+async function copy(text, what) {
+  try { await navigator.clipboard.writeText(text); say(`copied ${what}`); }
+  catch { say("couldn't reach the clipboard", 'err'); }
+}
+
+function openMenu(id, anchor, at) {   // at: {x, y} for a right-click menu
+  const s = byId(id); if (!s) return;
+  const m = $('#menu');
+  S.menuFor = id;
+  const closed = !s.running && s.closedAt && !s.hidden;
+  const verb = closed ? 'reopen' : 'open', app = S.data.termsAvailable, appDefault = S.data.settings.terminal === 'app';
+  const dis = s.cwdExists ? '' : 'disabled', term = termOf(s);
+  const kbd = which => (which === 'app') === appDefault ? '<kbd>enter</kbd>' : '';
+  const live = !!s.running || !!term?.alive;
+  const busy = s.running?.status === 'busy';
+  const many = S.marked.has(id) && S.marked.size > 1;
+  // destructive items need a second click; data-confirm is what the item says after the first one
+  const end = live ? `<button role="menuitem" class="danger" data-mact="end" data-confirm="${busy ? 'claude is working. end anyway?' : 'end claude? click again'}"
+      title="${s.bg ? 'Stops the background agent (claude stop)' : term?.alive ? 'Ends Claude and closes its terminal here' : `Stops Claude. Its ${extName()} window stays open.`}"><span>end session</span></button><hr>` : '';
+  const bgItems = !s.bg ? '' : `${term?.alive ? '' : '<button role="menuitem" data-mact="bg-attach"><span>open here</span></button>'}
+    <button role="menuitem" class="danger" data-mact="bg-rm" data-confirm="remove it and its log? click again" title="claude rm: stops it and deletes the background session"><span>remove background agent</span></button><hr>`;
+  if (s.bgOnly) {                                       // a background agent without a session in the list: just its own actions
+    m.innerHTML = bgItems + end.replace(/<hr>$/, '');
+    m.classList.add('open');
+    return placeMenu(m, anchor, at);
+  }
+  const more = s.pseudo ? '' : `<button role="menuitem" data-mact="chain" ${dis} title="Starts a new task when this session is done, e.g. a review or the next step"><span>when it's done, start…</span></button>
+    <button role="menuitem" data-mact="fork" ${dis} title="A copy of this conversation that goes its own way; the original stays as it is"><span>fork: try another way</span></button>`;
+  const del = s.pseudo ? '' : live
+    ? '<hr><button role="menuitem" class="danger" disabled title="End the session first"><span>delete</span><kbd>end it first</kbd></button>'
+    : `<hr><button role="menuitem" class="danger" data-mact="delete" data-confirm="move to recycle bin? click again"
+        title="Moves the conversation to the Windows Recycle Bin. Claude's /resume won't list it anymore."><span>${many ? `delete ${S.marked.size} marked sessions` : 'delete'}</span><kbd>del</kbd></button>`;
+  const queue = term?.alive && !s.bg ? `<button role="menuitem" data-mact="queue" title="Typed in for you when Claude is ready, one per turn"><span>queue a prompt…</span><kbd>q</kbd></button>` : '';
+  m.innerHTML = `${bgItems}${queue}${end}
+    ${s.running || s.pseudo ? '' : `${app ? `<button role="menuitem" data-mact="open-app" ${dis}><span>${verb} here</span>${kbd('app')}</button>` : ''}
+      <button role="menuitem" data-mact="open-ext" ${dis}><span>${verb} in a ${extName()} window</span>${kbd('ext')}</button>`}
+    <button role="menuitem" data-mact="task" ${dis}><span>new task in this folder…</span><kbd>n</kbd></button>
+    ${more}
+    ${s.pseudo ? '' : `<button role="menuitem" data-mact="changes"><span>show its changes</span></button>
+    <button role="menuitem" data-mact="review" ${dis} title="Start another Claude that reviews what this session changed"><span>review its changes…</span></button>`}
+    <button role="menuitem" data-mact="open-folder" ${dis}><span>open folder</span></button>
+    ${term && !term.alive ? '<button role="menuitem" data-mact="term-close"><span>dismiss ended terminal</span></button>' : ''}
+    <hr>
+    <button role="menuitem" data-mact="info" title="Folder, dates, session id, resume command, first prompt"><span>${S.info && id === S.active ? 'hide details' : 'details'}</span><kbd>i</kbd></button>
+    ${s.pseudo ? '' : `
+    <button role="menuitem" data-mact="rename"><span>rename</span><kbd>f2</kbd></button>
+    ${s.renamed ? `<button role="menuitem" data-mact="reset-name" title="${esc(s.claudeTitle || '')}"><span>back to claude's title</span></button>` : ''}
+    <hr>
+    <button role="menuitem" data-mact="copy-cmd"><span>copy resume command</span></button>
+    <button role="menuitem" data-mact="copy-id"><span>copy session id</span></button>
+    <hr>
+    ${s.running ? '' : `<button role="menuitem" data-mact="mark"><span>${S.marked.has(id) ? 'unmark' : 'mark to open together'}</span><kbd>ctrl+click</kbd></button>`}
+    <button role="menuitem" data-mact="pin"><span>${s.pinned ? 'unpin' : 'pin to top'}</span></button>
+    ${s.running ? '' : `<button role="menuitem" data-mact="hide"><span>${s.hidden ? 'unhide' : 'hide from list'}</span></button>`}
+    ${closed ? '<button role="menuitem" data-mact="dismiss"><span>dismiss from closed</span></button>' : ''}`}
+    ${del}`;
+  m.classList.add('open');
+  placeMenu(m, anchor, at);
+}
+function placeMenu(m, anchor, at) {
+  const mw = m.offsetWidth, mh = m.offsetHeight;
+  const r = at ? { top: at.y, bottom: at.y, right: at.x + mw } : anchor.getBoundingClientRect();
+  m.style.top = (r.bottom + 2 + mh > innerHeight ? Math.max(4, r.top - mh - 2) : r.bottom + 2) + 'px';
+  m.style.left = Math.max(4, Math.min(innerWidth - mw - 4, r.right - mw)) + 'px';
+  m.querySelector('button:not(:disabled)')?.focus();
+}
+function closeMenu() { $('#menu').classList.remove('open'); S.menuFor = null; }
+
+function toggleMark(id, force) {
+  const s = byId(id);
+  if (!s || s.running || s.pseudo) return;
+  const on = force ?? !S.marked.has(id);
+  on ? S.marked.add(id) : S.marked.delete(id);
+  renderList(); renderMarks();
+}
+
+// ---------------- end / delete ----------------
+async function endSession(id) {
+  const s = byId(id), term = termOf(s);
+  if (!s) return;
+  if (s.bg) {                                   // a background agent: stop it (its terminal here only watches it)
+    try { await api('/api/bg', { action: 'stop', id: s.bg.id }); say(`stopped "${s.title}"`); } catch (e) { say(e.message, 'err'); }
+    if (term?.alive) closeTerm(term.id);
+    return setTimeout(() => load(true), 1500);
+  }
+  if (term?.alive) return closeTerm(term.id);   // already confirmed in the menu
+  if (!s.running) return;
+  try {
+    await api('/api/end', { id });
+    say(`ended "${s.title}". its ${extName()} window is still open at a prompt`);
+  } catch (e) { say(`couldn't end "${s.title}": ${e.message}`, 'err'); }
+  setTimeout(() => load(true), 800);
+}
+
+async function deleteSessions(ids) {
+  ids = ids.filter(id => { const s = byId(id); return s && !s.pseudo && !s.running && !termOf(s)?.alive; });
+  if (!ids.length) return say('end the session before deleting it', 'err');
+  const one = ids.length === 1 ? byId(ids[0]).title : null;
+  // after deleting the selected session, select its neighbour rather than jumping to the top
+  const at = S.order.indexOf(S.active), next = S.order.slice(at + 1).concat(S.order.slice(0, at).reverse()).find(x => !ids.includes(x));
+  try {
+    const r = await api('/api/delete', { ids });
+    r.deleted.forEach(id => S.marked.delete(id));
+    if (r.errors.length) say(r.errors.join(' · '), 'err');
+    else say(one ? `moved "${one}" to the recycle bin` : `moved ${r.deleted.length} sessions to the recycle bin`);
+    if (r.deleted.includes(S.active) && next) { S.active = next; lsSet('active', next); }
+  } catch (e) { say(`couldn't delete: ${e.message}`, 'err'); }
+  renderMarks();
+  load(true);
+}
+
+// Delete key: press twice within 4 s (a message says what will happen)
+let delArmed = null;
+function keyDelete() {
+  const s = byId(S.active);
+  if (!s || s.pseudo) return;
+  if (s.running || termOf(s)?.alive) return say('end the session before deleting it (right-click → end session)', 'err');
+  const ids = S.marked.has(s.id) && S.marked.size > 1 ? [...S.marked] : [s.id];
+  const key = ids.join();
+  if (delArmed?.key === key && performance.now() - delArmed.at < 4000) { delArmed = null; return deleteSessions(ids); }
+  delArmed = { key, at: performance.now() };
+  say(`press Delete again to move ${ids.length > 1 ? `${ids.length} marked sessions` : `"${s.title}"`} to the recycle bin`, 'err');
+}
+
+// ---------------- rename (stored by the dashboard; Claude's own files are left alone) ----------------
+function startRename(id) {
+  const s = byId(id);
+  if (!s || s.pseudo) return say('a new session can be renamed after your first prompt', 'err');
+  closeMenu();
+  if (listOff()) setListOff(false);
+  setActive(id, true);
+  S.editing = id;
+  renderList();
+  const inp = $('#list .rename');
+  if (!inp) { S.editing = null; return; }
+  inp.focus(); inp.select();
+}
+async function commitRename(id, value, refocus) {
+  if (!id || S.editing !== id) return;                // already saved or cancelled
+  S.editing = null;
+  const s = byId(id), name = value.replace(/\s+/g, ' ').trim();
+  const unchanged = !s || name === s.title || (!name && !s.renamed);
+  if (!unchanged) { s.title = name || s.claudeTitle || s.title; s.renamed = !!name; s.titleSource = 'custom'; }
+  refreshRow(id); S.topSig = null; renderDetail();
+  if (refocus) $('#list').focus({ preventScroll: true });
+  if (unchanged) return;
+  try {
+    await api('/api/rename', { id, name });
+    say(name ? `renamed to "${name}"` : "back to claude's title");
+  } catch (e) { say(`couldn't rename: ${e.message}`, 'err'); }
+  load(true);
+}
+function cancelRename() {
+  if (!S.editing) return;
+  const id = S.editing;
+  S.editing = null;
+  refreshRow(id);
+  $('#list').focus({ preventScroll: true });
+}
+// swap just the edited row back, so a click on another row (which ended the edit) still lands
+function refreshRow(id) {
+  const row = document.getElementById('it-' + id), s = byId(id);
+  if (!row || !s) return renderList();
+  const tmp = document.createElement('div');
+  tmp.innerHTML = itemHTML(s, S.scope !== 'all');
+  row.replaceWith(tmp.firstElementChild);
+}
+$('#list').addEventListener('keydown', e => {
+  if (!e.target.classList.contains('rename')) return;
+  e.stopPropagation();                               // list shortcuts stay out of the name field
+  if (e.key === 'Enter') { e.preventDefault(); commitRename(S.editing, e.target.value, true); }
+  else if (e.key === 'Escape') { e.preventDefault(); cancelRename(); }
+});
+$('#list').addEventListener('focusout', e => { if (e.target.classList.contains('rename')) commitRename(S.editing, e.target.value, false); });
+
+// Enter, double-click: jump into the session's built-in terminal, or open the session
+function openActive() {
+  const s = byId(S.active), t = termOf(s);
+  if (!s) return;
+  if (t?.alive) { S.paneView = 'term'; renderDetail(); return XT.get(t.id)?.xt.focus(); }
+  if (s.bg) return bgAttach(s.id);
+  if (s.running) return say(`"${s.title}" is already open in another window`);
+  return resume([S.active]);
+}
+
+function act(name, id, el) {
+  const s = byId(id);
+  switch (name) {
+    case 'resume': return resume([id]);
+    case 'open-app': return resume([id], 'app');
+    case 'open-ext': return resume([id], 'external');
+    case 'new': return newSession(id);
+    case 'new-app': return newSession(id, 'app');
+    case 'new-ext': return newSession(id, 'external');
+    case 'task': return openTask(s?.attempt?.repo || s?.cwd);
+    case 'chain': return openChain(id);
+    case 'fork': return forkSession(id);
+    case 'bg-attach': return bgAttach(id);
+    case 'bg-rm': return s?.bg && api('/api/bg', { action: 'rm', id: s.bg.id }).then(() => { say(`removed "${s.title}"`); load(true); }, e => say(e.message, 'err'));
+    case 'queue': return openQueue(id);
+    case 'term-close': return s?.term && closeTerm(s.term);
+    case 'pane-term': S.paneView = 'term'; return renderDetail();
+    case 'pane-log': S.paneView = 'log'; renderDetail(); return refreshLog(true);
+    case 'pane-changes': S.paneView = 'changes'; return renderDetail();
+    case 'changes': if (id !== S.active) setActive(id, true); S.paneView = 'changes'; return renderDetail();
+    case 'review': return reviewSession(id);
+    case 'open-folder': return post('/api/open-folder', { id });
+    case 'copy-cmd': return s && copy(resumeCmd(s), 'resume command');
+    case 'copy-id': return s && copy(s.id, 'session id');
+    case 'pin': return s && post('/api/mark', { id, field: 'pinned', value: !s.pinned }, s.pinned ? 'unpinned' : 'pinned to top');
+    case 'hide': return s && post('/api/mark', { id, field: 'hidden', value: !s.hidden }, s.hidden ? 'back in the list' : 'hidden. find it under "hidden" below the list');
+    case 'dismiss': return post('/api/dismiss', { ids: [id] }, 'dismissed');
+    case 'mark': return toggleMark(id);
+    case 'info': { const other = id && id !== S.active; if (other) setActive(id); return setInfo(other || !S.info); }
+    case 'rename': return startRename(id);
+    case 'end': return endSession(id);
+    case 'delete': return deleteSessions(S.marked.has(id) && S.marked.size > 1 ? [...S.marked] : [id]);
+    case 'reset-name': return s && post('/api/rename', { id, name: '' }, "back to claude's title");
+  }
+}
+
+document.addEventListener('click', e => {
+  const m = e.target.closest('[data-mact]');
+  if (m) {
+    if (m.dataset.confirm && !m.classList.contains('armed')) {   // first click arms it; the menu stays open
+      m.classList.add('armed'); m.querySelector('span').textContent = m.dataset.confirm;
+      return;
+    }
+    const id = S.menuFor; closeMenu(); return act(m.dataset.mact, id, m);
+  }
+  if (!e.target.closest('#menu')) closeMenu();
+  if (!S.data) return;
+
+  const a = e.target.closest('[data-act]');
+  if (a) {
+    const name = a.dataset.act, id = a.dataset.id || a.closest('[data-id]')?.dataset.id || S.active;
+    if (a.dataset.confirm) {                            // two-click buttons (armedBtn): the first click arms it
+      const k = name + ':' + a.dataset.key;
+      if (S.armed?.k !== k || Date.now() >= S.armed.until) {
+        S.armed = { k, until: Date.now() + 4000 };
+        const redraw = () => { renderList(); S.topSig = null; renderDetail(); };
+        setTimeout(() => { if (S.armed?.k === k && Date.now() >= S.armed.until) { S.armed = null; redraw(); } }, 4100);
+        return redraw();
+      }
+      S.armed = null;
+    }
+    if (name === 'keep-attempt') return keepAttempt(a.dataset.key);
+    if (name === 'discard-attempts') return discardAttempts(a.dataset.key);
+    if (name === 'settings') return openSettings();
+    if (name === 'setup') return openSetup();
+    if (name === 'unqueue') return unqueue(termOf(byId(id))?.id, a.dataset.q);
+    if (name === 'unchain') return post('/api/chain', { remove: a.dataset.q }, 'the next task is cancelled');
+    if (name === 'unschedule') return post('/api/schedule', { remove: a.dataset.q }, 'schedule removed').then(() => load(true)).then(renderSchedules);
+    if (name === 'menu') { e.stopPropagation(); return S.menuFor === id ? closeMenu() : openMenu(id, a); }
+    if (name === 'show-all') { S.showAll = !S.showAll; lsSet('showAll', S.showAll); return render(); }
+    if (name === 'toggle-hidden') { S.showHidden = !S.showHidden; return render(); }
+    if (name === 'reopen-all') return resume(groups().find(g => g.key === 'closed')?.items.filter(s => s.cwdExists).map(s => s.id) || []);
+    if (name === 'dismiss-all') return post('/api/dismiss', { ids: groups().find(g => g.key === 'closed')?.items.map(s => s.id) || [] }, 'dismissed closed sessions');
+    if (name === 'resume-marked') return resume([...S.marked]);
+    if (name === 'clear-marks') { S.marked.clear(); return render(); }
+    if (name === 'follow') {   // "↓ latest": back to the end of the log, and keep following it
+      S.follow = true;
+      const o = $('#out');
+      if (o) { S.progScrollAt = performance.now(); o.scrollTop = o.scrollHeight; }
+      return renderFollow();
+    }
+    return act(name, id, a);
+  }
+  if (e.target.classList.contains('rename')) return;
+  const cf = e.target.closest('.chg-f');
+  if (cf) {                                              // a changed file: show its diff
+    S.chgFile = cf.dataset.path;
+    document.querySelectorAll('.chg-f.is-on').forEach(x => x.classList.remove('is-on'));
+    cf.classList.add('is-on');
+    return loadDiff();
+  }
+  const item = e.target.closest('.item');
+  if (item) {
+    if (e.ctrlKey || e.metaKey) return toggleMark(item.dataset.id);   // ctrl+click marks for "resume N"
+    setActive(item.dataset.id); $('#list').focus({ preventScroll: true });
+  }
+});
+$('#list').addEventListener('dblclick', e => {
+  const item = e.target.closest('.item');
+  if (!item || !S.data || e.ctrlKey || e.metaKey || e.target.classList.contains('rename')) return;
+  getSelection()?.removeAllRanges();
+  setActive(item.dataset.id); openActive();
+});
+$('#list').addEventListener('contextmenu', e => {
+  const item = e.target.closest('.item');
+  if (!item || !S.data || e.target.classList.contains('rename')) return;   // the name field keeps its own copy/paste menu
+  e.preventDefault();
+  setActive(item.dataset.id);
+  openMenu(item.dataset.id, null, { x: e.clientX, y: e.clientY });
+});
+
+$('#dir').addEventListener('change', e => { S.scope = e.target.value; lsSet('scope', S.scope); S.showHidden = false; render(); });
+$('#q').addEventListener('input', e => { S.q = e.target.value; render(); fullText(); });
+
+function move(delta) {
+  if (!S.order.length) return;
+  const i = S.order.indexOf(S.active);
+  setActive(S.order[Math.max(0, Math.min(S.order.length - 1, i < 0 ? 0 : i + delta))], true);
+}
+
+document.addEventListener('keydown', e => {
+  if (document.querySelector('dialog[open]')) return;          // settings / task box: their keys are their own
+  if (document.activeElement?.closest?.('.term-wrap')) return;   // every key belongs to the terminal while you type in it
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); return setListOff(!listOff()); }
+  const t = document.activeElement;
+  const typing = t && ((t.tagName === 'INPUT' && !['checkbox', 'radio'].includes(t.type)) || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA');
+  const menuOpen = $('#menu').classList.contains('open');
+  if (e.key === 'Escape') {
+    if (menuOpen) return closeMenu();
+    if (t === $('#q')) { if ($('#q').value) { $('#q').value = ''; S.q = ''; render(); } else $('#list').focus(); return; }
+    if (S.marked.size) { S.marked.clear(); return render(); }
+    return;
+  }
+  if (typing) {
+    if (t === $('#q') && (e.key === 'ArrowDown' || e.key === 'Enter')) { e.preventDefault(); $('#list').focus(); }
+    return;
+  }
+  if (e.ctrlKey || e.altKey || e.metaKey || menuOpen) return;
+  const onControl = t && ['BUTTON', 'A', 'SUMMARY'].includes(t.tagName);
+  const inLog = t && t.id === 'out';
+  switch (e.key) {
+    case '/': e.preventDefault(); if (listOff()) setListOff(false); $('#q').focus(); $('#q').select(); return;
+    case 'j': e.preventDefault(); return move(1);
+    case 'k': e.preventDefault(); return move(-1);
+    case 'ArrowDown': if (inLog) return; e.preventDefault(); return move(1);
+    case 'ArrowUp': if (inLog) return; e.preventDefault(); return move(-1);
+    case 'Home': if (t === $('#list')) { e.preventDefault(); setActive(S.order[0], true); } return;
+    case 'End': if (t === $('#list')) { e.preventDefault(); setActive(S.order[S.order.length - 1], true); } return;
+    case 'Enter':
+      if (onControl || !S.active) return;
+      e.preventDefault();
+      return openActive();
+    case 'x': if (S.active) toggleMark(S.active); return;
+    case 'n': e.preventDefault(); return openTask();
+    case 'q': if (termOf(byId(S.active))?.alive) { e.preventDefault(); openQueue(S.active); } return;
+    case 'i': if (S.active) setInfo(!S.info); return;
+    case 'F2': if (S.active) { e.preventDefault(); startRename(S.active); } return;
+    case 'Delete': if (S.active && (t === $('#list') || t === document.body)) { e.preventDefault(); keyDelete(); } return;
+  }
+});
+document.addEventListener('scroll', () => { if (performance.now() - S.progScrollAt > 150) closeMenu(); }, { passive: true, capture: true });
+window.addEventListener('resize', closeMenu);
+window.addEventListener('focus', () => load());
+
+// ---------------- list width / hiding ----------------
+const LIST_MIN = 220, LIST_DEFAULT = 420, LIST_HIDE_AT = 150;   // dragged narrower than LIST_HIDE_AT = hide on release
+const work = $('.work'), splitter = $('#splitter'), listEl = $('#sessionList');
+const listOff = () => work.classList.contains('list-off');
+function setListWidth(w, save = true) {
+  w = Math.round(Math.max(LIST_MIN, Math.min(w, innerWidth - 360)));
+  work.style.setProperty('--list-w', w + 'px');
+  splitter.setAttribute('aria-valuenow', w);
+  if (save) lsSet('listW', w);
+}
+function setListOff(off) {
+  const hadFocus = listEl.contains(document.activeElement);
+  work.classList.toggle('list-off', off);
+  lsSet('listOff', off);
+  $('#listBtn').setAttribute('aria-expanded', String(!off));
+  $('#listRail').setAttribute('aria-expanded', String(!off));
+  if (off && hadFocus) $('#listRail').focus();          // keyboard focus lands on the way back
+  if (!off) document.getElementById('it-' + S.active)?.scrollIntoView({ block: 'nearest' });
+}
+splitter.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  splitter.setPointerCapture(e.pointerId);
+  document.body.classList.add('resizing');
+  closeMenu();
+  const left = listEl.getBoundingClientRect().left, before = listEl.offsetWidth;
+  let hide = false;
+  const onMove = ev => {
+    const w = ev.clientX - left;
+    hide = w < LIST_HIDE_AT;
+    listEl.classList.toggle('closing', hide);
+    setListWidth(w, false);
+  };
+  const onUp = () => {
+    splitter.removeEventListener('pointermove', onMove);
+    splitter.removeEventListener('pointerup', onUp);
+    splitter.removeEventListener('pointercancel', onUp);
+    document.body.classList.remove('resizing');
+    listEl.classList.remove('closing');
+    if (hide) { setListWidth(before); setListOff(true); say('list hidden. click › on the left or press ctrl+b to show it'); }
+    else setListWidth(listEl.offsetWidth);
+    fitShownTerm();
+  };
+  splitter.addEventListener('pointermove', onMove);
+  splitter.addEventListener('pointerup', onUp);
+  splitter.addEventListener('pointercancel', onUp);
+});
+splitter.addEventListener('dblclick', () => { setListWidth(LIST_DEFAULT); fitShownTerm(); });
+splitter.addEventListener('keydown', e => {   // arrow keys resize too
+  const step = e.shiftKey ? 80 : 20;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault(); e.stopPropagation();
+    setListWidth(listEl.offsetWidth + (e.key === 'ArrowLeft' ? -step : step));
+  }
+});
+$('#listBtn').addEventListener('click', () => setListOff(true));
+$('#listRail').addEventListener('click', () => { setListOff(false); $('#list').focus({ preventScroll: true }); });
+setListWidth(ls('listW', LIST_DEFAULT), false);
+setListOff(ls('listOff', false));
+
+// ---------------- new task / queue a prompt ----------------
+const taskDlg = $('#task');
+const MODE_LABELS = { plan: 'plan first', manual: 'ask every time', acceptEdits: 'accept edits', auto: 'auto' };
+
+function taskFolders() {   // folders you've worked in, most recent first
+  const seen = new Map();
+  for (const s of [...S.data.sessions].sort((a, b) => b.lastActive - a.lastActive)) {
+    if (s.cwd && s.cwdExists && !s.auto && !seen.has(fkey(s))) seen.set(fkey(s), s.cwd);
+  }
+  return [...seen.values()].slice(0, 40);
+}
+
+function fillTaskOptions() {
+  const saved = ls('taskOpts', {}), opt = (v, label) => `<option value="${esc(v)}">${esc(label)}</option>`;
+  const fill = (sel, label, values, names = {}) => {
+    sel.innerHTML = opt('', `${label}: default`) + values.map(v => opt(v, `${label}: ${names[v] || v}`)).join('');
+    sel.value = saved[sel.id.slice(4).toLowerCase()] || '';
+    if (sel.selectedIndex < 0) sel.value = '';
+  };
+  fill($('#taskModel'), 'model', S.data.models || []);
+  fill($('#taskEffort'), 'effort', S.data.efforts || []);
+  fill($('#taskMode'), 'permissions', S.data.modes || [], MODE_LABELS);
+  const max = S.data.attemptsMax || 1, att = $('#taskAttempts');   // always back to 1: several Claudes is a choice each time
+  att.innerHTML = Array.from({ length: max }, (_, i) => opt(i + 1, i ? `${i + 1} attempts side by side` : '1 attempt')).join('');
+  att.value = '1'; att.hidden = max < 2;
+  $('#taskCap').innerHTML = opt('', 'no token cap') + (S.data.caps || []).map(c => opt(c, `stop after ${tok(c)} tokens`)).join('');
+  $('#taskWhen').value = ''; $('#taskAt').hidden = true; $('#taskRemote').checked = false;
+}
+
+const taskCwds = () => [...document.querySelectorAll('#taskFolderList [data-folder]')].map(i => i.value.trim()).filter(Boolean);
+function addFolderInput(value = '') {
+  const inputs = document.querySelectorAll('#taskFolderList [data-folder]');
+  if (inputs.length >= 8) return say('at most 8 folders at once', 'err');
+  const i = document.createElement('input');
+  Object.assign(i, { className: 'in', value, spellcheck: false, autocomplete: 'off', placeholder: 'another folder' });
+  i.dataset.folder = ''; i.setAttribute('list', 'taskFolders'); i.setAttribute('aria-label', 'Another folder');
+  $('#addFolder').before(i);
+  i.focus(); setTaskButtons();
+}
+
+function setTaskButtons() {
+  const go = $('#taskGo'), alt = $('#taskAlt'), bg = $('#taskBg');
+  if (S.taskMode === 'queue') {
+    const s = byId(S.active), ready = s?.running && s.running.status !== 'busy' && !s.running.waitingFor;
+    go.textContent = ready ? 'send' : 'queue'; alt.hidden = bg.hidden = true;
+    $('#taskHint').textContent = ready ? 'claude is ready: it goes in now' : 'goes in when claude is ready';
+    return;
+  }
+  const here = S.data.termsAvailable, appFirst = here && S.data.settings.terminal === 'app';
+  const n = +$('#taskAttempts').value || 1, folders = taskCwds().length;
+  const count = n > 1 ? ` ${n}` : folders > 1 ? ` ${folders}` : '', win = n > 1 || folders > 1 ? 'in windows' : 'in a window';
+  const when = $('#taskWhen').value, verb = when ? 'schedule' : S.taskMode === 'chain' ? 'then start' : 'start';
+  go.textContent = appFirst ? `${verb}${count} here` : `${verb}${count} ${win}`;
+  go.dataset.where = appFirst ? 'app' : 'external';
+  alt.hidden = !here;
+  alt.textContent = appFirst ? `${verb}${count} ${win}` : `${verb}${count} here`;
+  alt.dataset.where = appFirst ? 'external' : 'app';
+  bg.hidden = n > 1;                                    // attempts need terminals
+  bg.textContent = `${when ? 'schedule' : S.taskMode === 'chain' ? 'then start' : 'start'}${count} in background`;
+  $('#taskHint').textContent = when ? `${when === 'daily' ? 'every day' : 'weekdays'} at ${$('#taskAt').value || '?'}` : 'ctrl+enter';
+}
+
+function openTask(folder, preset = {}) {   // preset: { prompt, mode } e.g. a review
+  if (!S.data) return;
+  closeMenu();
+  S.taskMode = 'new'; S.taskTerm = null; S.taskAfter = null;
+  $('#taskTitle').textContent = 'new task';
+  $('#taskFolderRow').hidden = $('#taskOptsRow').hidden = false;
+  $('#taskQueue').hidden = $('#taskReplyRow').hidden = true;
+  $('#addFolder').hidden = $('#taskWhen').hidden = false;
+  document.querySelectorAll('#taskFolderList [data-folder]:not(#taskFolder)').forEach(i => i.remove());
+  const scoped = S.scope !== 'all' ? folders().find(f => f.key === S.scope)?.path : null;
+  const act = byId(S.active);                          // an attempt's copy stands for its repo
+  $('#taskFolder').value = folder || scoped || act?.attempt?.repo || act?.cwd || ls('taskFolder', '');
+  $('#taskFolders').innerHTML = taskFolders().map(p => `<option value="${esc(p)}"></option>`).join('');
+  fillTaskOptions();
+  $('#taskPrompt').value = preset.prompt ?? ls('taskDraft', '');
+  if (preset.mode) $('#taskMode').value = preset.mode;
+  $('#taskPrompt').placeholder = 'what should claude do?  (empty: just open a session)';
+  $('#taskMsg').textContent = '';
+  renderChips(); setTaskButtons();
+  taskDlg.showModal();
+  $('#taskPrompt').focus();
+}
+
+function openQueue(id) {
+  const s = byId(id), term = termOf(s);
+  closeMenu();
+  if (!term?.alive || s.bg) return say('queueing works for sessions running here in the app', 'err');
+  if (S.active !== id) setActive(id, true);
+  S.taskMode = 'queue'; S.taskTerm = term.id;
+  $('#taskTitle').textContent = `queue for: ${s.title.length > 50 ? s.title.slice(0, 49) + '…' : s.title}`;
+  $('#taskFolderRow').hidden = $('#taskOptsRow').hidden = $('#taskReplyRow').hidden = $('#taskMore').hidden = true;
+  $('#moreOpts').setAttribute('aria-expanded', 'false');
+  renderTaskQueue(term.queue || []);
+  $('#taskPrompt').value = '';
+  $('#taskPrompt').placeholder = 'typed in for you when claude is ready. one prompt per turn, in order';
+  $('#taskMsg').textContent = '';
+  renderChips(); setTaskButtons();
+  taskDlg.showModal();
+  $('#taskPrompt').focus();
+}
+
+function renderTaskQueue(queue) {
+  const el = $('#taskQueue');
+  el.hidden = !queue.length;
+  el.innerHTML = queue.map((q, i) => `<div class="q-row"><span class="k">${i ? 'then' : 'next'}</span>
+    <span class="t" title="${esc(q.text)}">${esc(q.text.split('\n')[0])}</span>
+    <button class="tb tb--bare" type="button" data-qdel="${q.id}" aria-label="Remove from the queue" title="Remove from the queue">×</button></div>`).join('');
+}
+
+// "when this session is done, start…": the same box, one folder, plus "add its last reply"
+function openChain(id) {
+  const s = byId(id);
+  if (!s) return;
+  openTask(s.attempt?.repo || s.cwd, { prompt: '' });
+  S.taskMode = 'chain'; S.taskAfter = id;
+  $('#taskTitle').textContent = `when "${s.title.length > 40 ? s.title.slice(0, 39) + '…' : s.title}" is done, start:`;
+  $('#taskReplyRow').hidden = false;
+  $('#addFolder').hidden = $('#taskAttempts').hidden = $('#taskWhen').hidden = true;
+  $('#taskPrompt').placeholder = 'what the next Claude should do, e.g. review the changes and run the tests';
+  setTaskButtons();
+}
+
+async function startTask(where) {
+  const cwds = taskCwds(), cwd = cwds[0], prompt = $('#taskPrompt').value;
+  const opts = { model: $('#taskModel').value, effort: $('#taskEffort').value, mode: $('#taskMode').value };
+  const extra = { cap: +$('#taskCap').value || 0, remote: $('#taskRemote').checked };
+  const attempts = +$('#taskAttempts').value || 1;
+  const when = $('#taskWhen').value ? { days: $('#taskWhen').value, at: $('#taskAt').value } : null;
+  if (!cwd) return say('pick a folder first', 'err');
+  lsSet('taskOpts', opts); lsSet('taskFolder', cwd);
+  if (S.taskMode === 'chain') {
+    try {
+      await api('/api/chain', { after: S.taskAfter, cwd, prompt, where, withReply: $('#taskWithReply').checked, ...opts, ...extra });
+      taskDlg.close();
+      say(`set: the next task starts when "${byId(S.taskAfter)?.title || 'this session'}" is done`);
+      load(true);
+    } catch (e) { say(e.message, 'err'); }
+    return;
+  }
+  if (attempts > 1) say(`making ${attempts} copies of the repo…`);
+  if (where === 'background' && !when) say('starting in the background…');
+  try {
+    const r = await api('/api/task', { cwds, prompt, where, attempts, when, ...opts, ...extra });
+    lsSet('taskDraft', '');
+    taskDlg.close();
+    const errs = r.errors?.length ? ' · ' + r.errors.join(' · ') : '';
+    if (r.schedule) {
+      say(`scheduled: ${when.days === 'daily' ? 'every day' : 'weekdays'} at ${when.at}, ${cwds.length > 1 ? cwds.length + ' folders' : baseName(cwd)}. it's listed in settings`);
+      return load(true);
+    }
+    if (r.bg) {
+      say(`started in the background${r.started.length > 1 ? ` in ${r.started.length} folders` : ''}. it shows up in the list in a few seconds${errs}`, errs ? 'err' : 'ok');
+      return setTimeout(() => load(true), 3000);
+    }
+    if (r.started?.length > 1) {
+      say(`started in ${r.started.length} folders${errs}`, errs ? 'err' : 'ok');
+      await load(true);
+      if (r.term) { S.focusTerm = r.term.id; setActive('t:' + r.term.id, true); }
+      return;
+    }
+    if (r.group) {                                   // parallel attempts
+      say(`${attempts} attempts started in copies of ${baseName(r.group.repo)}` +
+        (r.dirty ? '. they start from your last commit: uncommitted changes aren\'t in them' : ''));
+      await load(true);
+      if (r.terms?.length) { S.focusTerm = r.terms[0]; setActive('t:' + r.terms[0], true); }
+      return;
+    }
+    const what = prompt.trim() ? 'started' : 'new session: type your first prompt';
+    if (!r.term) { say(`${what} in a new window (${baseName(cwd)})`); return setTimeout(() => load(true), 1500); }
+    say(`${what} (${baseName(cwd)})`);
+    S.focusTerm = r.term.id;
+    await load(true);
+    setActive('t:' + r.term.id, true);
+  } catch (e) { say(e.message, 'err'); }
+}
+
+async function queueSubmit() {
+  const text = $('#taskPrompt').value.trim();
+  if (!text) return say('type the prompt to queue', 'err');
+  try {
+    const r = await api('/api/queue', { term: S.taskTerm, text });
+    taskDlg.close();
+    say(r.queue.length > 1 ? `queued (${r.queue.length} waiting)` : 'queued: it goes in when claude is ready');
+    load(true);
+  } catch (e) { say(e.message, 'err'); }
+}
+
+async function unqueue(termId, qid) {
+  if (!termId || !qid) return;
+  try {
+    const r = await api('/api/queue', { term: termId, remove: qid });
+    if (taskDlg.open && S.taskTerm === termId) renderTaskQueue(r.queue);
+    load(true);
+  } catch (e) { say(e.message, 'err'); }
+}
+
+// saved prompts: click one to use it, × twice to remove it, "+ save" keeps what's in the box
+function renderChips(naming) {
+  const ps = S.data.prompts || [];
+  $('#taskChips').innerHTML = ps.map((p, i) => `<span class="chip"><button type="button" data-puse="${i}" title="${esc(p.text)}">${esc(p.name)}</button><button type="button" class="chip-x" data-pdel="${i}" aria-label="Remove the saved prompt ${esc(p.name)}" title="Remove">×</button></span>`).join('')
+    + (naming ? `<span class="chip chip--save"><input id="chipName" maxlength="60" placeholder="name it, then enter" aria-label="Name for this saved prompt"></span>`
+      : '<span class="chip chip--save"><button type="button" data-psave title="Save the text above as a prompt you can reuse">+ save</button></span>');
+  if (naming) {
+    const words = $('#taskPrompt').value.trim().split(/\s+/).slice(0, 4).join(' ').toLowerCase();
+    $('#chipName').value = words.length > 40 ? words.slice(0, 40) : words;
+    $('#chipName').focus(); $('#chipName').select();
+  }
+}
+async function savePrompts(list, msg) {
+  try {
+    const r = await api('/api/prompts', { prompts: list });
+    S.data.prompts = r.prompts; renderChips(); say(msg);
+  } catch (e) { say(e.message, 'err'); renderChips(); }
+}
+$('#taskChips').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const ps = S.data.prompts || [];
+  if (b.dataset.puse != null) {
+    const p = ps[+b.dataset.puse], ta = $('#taskPrompt');
+    if (!p) return;
+    ta.value = ta.value.trim() ? ta.value.replace(/\s+$/, '') + '\n\n' + p.text : p.text;
+    if (S.taskMode === 'new') lsSet('taskDraft', ta.value);
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  } else if (b.dataset.pdel != null) {
+    if (!b.classList.contains('armed')) {                   // first click arms it
+      b.classList.add('armed'); b.textContent = 'remove?';
+      return setTimeout(() => { if (b.isConnected) { b.classList.remove('armed'); b.textContent = '×'; } }, 3000);
+    }
+    const name = ps[+b.dataset.pdel]?.name;
+    savePrompts(ps.filter((_, i) => i !== +b.dataset.pdel), `removed "${name}"`);
+  } else if (b.dataset.psave != null) {
+    if (!$('#taskPrompt').value.trim()) return say('type the prompt to save first', 'err');
+    renderChips(true);
+  }
+});
+$('#taskChips').addEventListener('keydown', e => {
+  if (e.target.id !== 'chipName') return;
+  e.stopPropagation();
+  if (e.key === 'Escape') { e.preventDefault(); renderChips(); $('#taskPrompt').focus(); }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const name = e.target.value.trim(), text = $('#taskPrompt').value.trim();
+    if (!name || !text) return;
+    savePrompts([...(S.data.prompts || []), { name, text }], `saved "${name}"`);
+    $('#taskPrompt').focus();
+  }
+});
+$('#taskQueue').addEventListener('click', e => { const b = e.target.closest('[data-qdel]'); if (b) unqueue(S.taskTerm, b.dataset.qdel); });
+$('#taskPrompt').addEventListener('input', e => { if (S.taskMode === 'new') lsSet('taskDraft', e.target.value); });   // a closed box keeps its draft
+$('#taskGo').addEventListener('click', () => S.taskMode === 'queue' ? queueSubmit() : startTask($('#taskGo').dataset.where));
+$('#taskAlt').addEventListener('click', () => startTask($('#taskAlt').dataset.where));
+taskDlg.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('#taskGo').click(); }
+});
+$('#newBtn').addEventListener('click', () => openTask());
+$('#taskAttempts').addEventListener('change', setTaskButtons);
+$('#addFolder').addEventListener('click', () => addFolderInput());
+$('#taskFolderList').addEventListener('input', setTaskButtons);
+$('#taskBg').addEventListener('click', () => startTask('background'));
+$('#moreOpts').addEventListener('click', e => {
+  const open = $('#taskMore').hidden;
+  $('#taskMore').hidden = !open; e.currentTarget.setAttribute('aria-expanded', String(open));
+});
+$('#taskWhen').addEventListener('change', e => { $('#taskAt').hidden = !e.target.value; setTaskButtons(); });
+$('#taskAt').addEventListener('input', setTaskButtons);
+
+// ---------------- fork, background agents ----------------
+async function forkSession(id) {
+  const s = byId(id);
+  if (!s) return;
+  try {
+    const r = await api('/api/fork', { id });
+    if (!r.term) { say(`forked "${s.title}" into a new ${extName()} window; the original is unchanged`); return setTimeout(() => load(true), 2000); }
+    say(`forked "${s.title}": the copy is open here, the original is unchanged`);
+    S.focusTerm = r.term.id;
+    await load(true);
+    setActive('t:' + r.term.id, true);
+  } catch (e) { say(e.message, 'err'); }
+}
+
+async function bgAttach(id) {
+  const s = byId(id);
+  if (!s?.bg) return;
+  try {
+    const r = await api('/api/bg', { action: 'attach', id: s.bg.id });
+    S.focusTerm = r.term.id;
+    await load(true);
+    S.paneView = 'term'; S.detailKey = null; renderDetail();
+  } catch (e) { say(e.message, 'err'); }
+}
+
+// ---------------- settings ----------------
+const dlg = $('#settings');
+function openSettings() {
+  if (!S.data) return;
+  const st = S.data.settings, sel = $('#openIn');
+  for (const o of sel.options) o.disabled = o.value === 'app' ? !S.data.termsAvailable : o.value.startsWith('wt-') ? !S.data.wtAvailable : false;
+  sel.value = st.terminal;
+  $('#extraArgs').value = st.extraArgs || '';
+  $('#wrapLines').checked = S.wrap;
+  $('#notifyBox').checked = S.notify && 'Notification' in window && Notification.permission !== 'denied';
+  fillWindowFields(st.window);
+  $('#autostart').checked = S.data.autostart;
+  $('#startMenu').checked = S.data.startMenu;
+  $('#dlgMsg').textContent = '';
+  renderSchedules();
+  renderUsageSum();
+  dlg.showModal();
+}
+
+async function renderUsageSum() {
+  $('#usageSum').textContent = '…';
+  try {
+    const r = await api('/api/usage-summary');
+    const t = r.days.find(d => d.day === r.today) || { in: 0, out: 0, sessions: 0 };
+    const w = r.days.reduce((a, d) => ({ in: a.in + d.in, out: a.out + d.out }), { in: 0, out: 0 });
+    $('#usageSum').textContent = `today ${tok(t.in)} in · ${tok(t.out)} out (${t.sessions} session${t.sessions === 1 ? '' : 's'}) · 7 days ${tok(w.in)} in · ${tok(w.out)} out`;
+    $('#usageSum').title = 'Tokens: in = input + cache writes, out = output. Cache reads are cheap and left out. Subagents are not counted.\n'
+      + r.days.map(d => `${d.day}: ${tok(d.in)} in, ${tok(d.out)} out, ${d.sessions} sessions`).join('\n');
+  } catch { $('#usageSum').textContent = 'not available'; }
+}
+
+function renderSchedules() {
+  const ss = S.data?.schedules || [];
+  $('#schedRow').hidden = !ss.length;
+  $('#schedList').innerHTML = ss.map(s => `<div class="q-row"><span class="t" title="${esc(s.prompt)}">${s.days === 'daily' ? 'every day' : 'weekdays'} ${esc(s.at)}
+    · ${esc(s.cwds.map(baseName).join(', '))}${s.where === 'background' ? ' (background)' : ''} · ${esc(s.prompt.split('\n')[0])}</span>
+    <button class="tb tb--bare" type="button" data-act="unschedule" data-q="${s.id}" aria-label="Remove this schedule" title="Remove">×</button></div>`).join('');
+}
+
+// ---------------- claude setup: CLAUDE.md, agents, skills, MCP servers, hooks ----------------
+const setupDlg = $('#setup');
+let SETUP = null, setupTab = 'md', agentEdit = null;
+async function openSetup() {
+  if (dlg.open) dlg.close();
+  const s = byId(S.active);
+  $('#setupFolder').value = s?.attempt?.repo || (s && !s.bgOnly ? s.cwd : '') || '';
+  $('#setupMsg').textContent = '';
+  agentEdit = null;
+  setupDlg.showModal();
+  await loadSetup();
+}
+async function loadSetup() {
+  $('#setupBody').innerHTML = '<div class="placeholder">reading…</div>';
+  try {
+    SETUP = await api('/api/setup?cwd=' + encodeURIComponent($('#setupFolder').value.trim()));
+    paintSetup();
+    if (SETUP.mcpPending) setTimeout(() => { if (setupDlg.open && setupTab === 'mcp') loadSetup(); }, 6000);
+  } catch (e) { $('#setupBody').innerHTML = `<div class="placeholder">${esc(e.message)}</div>`; }
+}
+function paintSetup() {
+  document.querySelectorAll('[data-stab]').forEach(b => b.classList.toggle('is-on', b.dataset.stab === setupTab));
+  const r = SETUP, el = $('#setupBody');
+  if (!r) return;
+  const md = (which, label, f) => `<div class="sec-h"><b>${label}</b><span class="path" title="${esc(f.path)}">${esc(shortPath(f.path))}</span>
+      <span class="grow"></span><button class="tb" type="button" data-ssave="${which}">save</button></div>
+    <textarea class="in" data-md="${which}" spellcheck="false" placeholder="Instructions Claude reads at the start of every session${which === 'project' ? ' in this folder' : ''}: how you like to work, project facts, commands to run">${esc(f.text)}</textarea>`;
+  if (setupTab === 'md') {
+    el.innerHTML = md('global', 'yours · every project', r.globalMd)
+      + (r.projectMd ? md('project', 'this project', r.projectMd) : '<div class="dim">pick a project folder above for its own CLAUDE.md</div>');
+  } else if (setupTab === 'agents') {
+    const names = new Set(r.agents.map(a => a.file));
+    const starters = Object.entries(r.starters).map(([n, d]) => `<button class="tb" type="button" data-starter="${n}" title="${esc(d)}" ${names.has(n) ? 'disabled' : ''}>+ ${n}</button>`).join('');
+    el.innerHTML = (agentEdit ? `<div class="sec-h"><b>${esc(agentEdit.file)}</b><span class="dim">${esc(agentEdit.scope)}</span><span class="grow"></span>
+        <button class="tb" type="button" data-acancel>cancel</button><button class="tb tb--go" type="button" data-asave>save</button></div>
+        <textarea class="in" id="agentText" spellcheck="false">${esc(agentEdit.text)}</textarea>` : '')
+      + `<div class="dim">Agents are helpers Claude can hand work to ("use the reviewer agent to…"). Yours work everywhere; project ones only in that folder.</div>`
+      + (r.agents.length ? r.agents.map((a, i) => `<div class="ag"><span><b>${esc(a.name)}</b> <span class="dim">${esc(a.scope)}</span></span>
+          <span><button class="tb tb--bare" type="button" data-aedit="${i}">edit</button><button class="tb tb--bare" type="button" data-adel="${i}">remove</button></span>
+          <span class="d">${esc(a.description)}</span></div>`).join('') : '<div class="dim">no custom agents yet</div>')
+      + `<div class="sec-h"><span>add a starter</span><select class="in" id="starterScope" aria-label="For"><option value="global">for you (every project)</option>
+          ${r.cwd ? '<option value="project">for this project</option>' : ''}</select></div><div class="chips">${starters}</div>`;
+  } else if (setupTab === 'skills') {
+    el.innerHTML = `<div class="dim">Skills are folders with a SKILL.md that Claude loads when a task needs them. To make one, ask Claude: "make a skill that…".</div>`
+      + (r.skills.length ? r.skills.map(k => `<div class="ag" title="${esc(k.path)}"><span><b>${esc(k.name)}</b> <span class="dim">${esc(k.scope)}</span></span><span></span>
+          <span class="d">${esc(k.description)}</span></div>`).join('') : '<div class="dim">no skills found</div>');
+  } else {
+    el.innerHTML = `<div class="sec-h"><b>MCP servers</b><span class="dim">claude mcp list</span></div><pre>${esc(r.mcp || (r.mcpPending ? 'checking…' : 'none'))}</pre>
+      <div class="sec-h"><b>hooks</b><span class="dim">commands Claude Code runs on events, from settings.json</span></div>
+      <pre>${Object.keys(r.hooks).length ? esc(Object.entries(r.hooks).map(([k, v]) => `${k}:\n${JSON.stringify(v, null, 2)}`).join('\n\n')) : 'none'}</pre>`;
+  }
+}
+async function setupApi(body, msg) {
+  try { const r = await api('/api/setup', { cwd: SETUP?.cwd || '', ...body }); say(msg || `saved ${shortPath(r.path || '')}`); return true; }
+  catch (e) { say(e.message, 'err'); return false; }
+}
+setupDlg.addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.stab) { setupTab = b.dataset.stab; agentEdit = null; return setupTab === 'mcp' && SETUP?.mcpPending ? loadSetup() : paintSetup(); }
+  if (b.dataset.ssave) return setupApi({ kind: 'md', which: b.dataset.ssave, text: setupDlg.querySelector(`[data-md="${b.dataset.ssave}"]`).value });
+  const a = SETUP?.agents[+(b.dataset.aedit ?? b.dataset.adel)];
+  const scope = x => x.scope === 'project' ? 'project' : 'global';
+  if (b.dataset.aedit != null && a) { agentEdit = { ...a, scope: a.scope }; return paintSetup(); }
+  if (b.dataset.acancel != null) { agentEdit = null; return paintSetup(); }
+  if (b.dataset.asave != null && agentEdit) {
+    if (await setupApi({ kind: 'agent', scope: scope(agentEdit), name: agentEdit.file, text: $('#agentText').value })) { agentEdit = null; loadSetup(); }
+    return;
+  }
+  if (b.dataset.adel != null && a) {
+    if (!b.classList.contains('armed')) { b.classList.add('armed', 'tb--warn'); b.textContent = 'remove? click again'; return; }
+    if (await setupApi({ kind: 'agent-delete', scope: scope(a), name: a.file }, `removed ${a.name} (it's in the Recycle Bin)`)) loadSetup();
+    return;
+  }
+  if (b.dataset.starter && await setupApi({ kind: 'agent-starter', scope: $('#starterScope').value, name: b.dataset.starter }, `added the ${b.dataset.starter} agent`)) loadSetup();
+});
+$('#setupFolder').addEventListener('change', loadSetup);
+$('#notifyBox').addEventListener('change', async e => {     // kept in this browser; Edge holds the permission
+  const box = e.target;
+  if (box.checked && 'Notification' in window && Notification.permission !== 'granted') {
+    const p = await Notification.requestPermission().catch(() => 'denied');
+    if (p !== 'granted') {
+      box.checked = false;
+      return say('Edge blocks notifications for this page. Allow them in the site permissions, then try again', 'err');
+    }
+  }
+  S.notify = box.checked; lsSet('notify', S.notify);
+  say(S.notify ? 'saved: you get a notification when a session is done or needs you' : 'saved');
+});
+$('#wrapLines').addEventListener('change', e => {      // kept in this browser, like the list width
+  S.wrap = e.target.checked; lsSet('wrap', S.wrap);
+  $('#out')?.classList.toggle('nowrap', !S.wrap);
+  $('#chgDiff')?.classList.toggle('wrap', S.wrap);
+});
+async function saveSetting(obj, okMsg, revert) {
+  try { await api('/api/settings', { settings: obj }); say(okMsg); load(true); }
+  catch (e) { say(e.message, 'err'); revert && revert(); }
+}
+$('#openIn').addEventListener('change', e => saveSetting({ terminal: e.target.value }, 'saved', () => { e.target.value = S.data.settings.terminal; }));
+$('#extraArgs').addEventListener('change', e => saveSetting({ extraArgs: e.target.value }, 'saved', () => { e.target.value = S.data.settings.extraArgs || ''; }));
+$('#autostart').addEventListener('change', e => saveSetting({ autostart: e.target.checked }, 'saved', () => { e.target.checked = !e.target.checked; }));
+$('#startMenu').addEventListener('change', e => saveSetting({ startMenu: e.target.checked }, 'saved', () => { e.target.checked = !e.target.checked; }));
+
+let restartArmed = 0;
+$('#restartBtn').addEventListener('click', async e => {
+  const b = e.currentTarget, open = (S.data?.terms || []).filter(t => t.alive).length;
+  if (performance.now() - restartArmed > 4000) {          // first click: say what will happen
+    restartArmed = performance.now();
+    b.textContent = open ? `restart? ${open} session${open > 1 ? 's' : ''} here will restart. click again` : 'restart? click again';
+    b.classList.add('tb--warn');
+    setTimeout(() => { if (performance.now() - restartArmed >= 4000) { b.textContent = 'restart server'; b.classList.remove('tb--warn'); } }, 4100);
+    return;
+  }
+  restartArmed = 0; b.textContent = 'restart server'; b.classList.remove('tb--warn');
+  try { await api('/api/restart', {}); dlg.close(); say('restarting the server. sessions open here come back in a few seconds'); }
+  catch (ex) { say(`couldn't restart: ${ex.message}`, 'err'); }
+});
+
+function fillWindowFields(w) {
+  w = w || { mode: 'default' };
+  $('#winMode').value = w.mode;
+  $('#winW').value = w.width ?? '';
+  $('#winH').value = w.height ?? '';
+  $('#customSize').hidden = w.mode !== 'custom';
+}
+async function recordWindow() {
+  try {
+    const r = await api('/api/window/record', {});
+    fillWindowFields(r.window);
+    say(r.maximized ? 'saved: opens maximized' : `saved: opens at ${r.window.width}×${r.window.height}`);
+    load(true);
+  } catch (e) { say(e.message, 'err'); fillWindowFields(S.data.settings.window); }
+}
+async function saveWindow(mode) {
+  // x/y aren't on screen any more; "use this window" records them, and typing a size keeps them
+  const cur = S.data.settings.window || {};
+  const w = { mode, width: $('#winW').value.trim(), height: $('#winH').value.trim(), x: cur.x ?? null, y: cur.y ?? null };
+  try {
+    await api('/api/settings', { settings: { window: w } });
+    say('saved');
+    load(true);
+  } catch (e) { say(e.message, 'err'); fillWindowFields(S.data.settings.window); }
+}
+// a fixed size is saved once both numbers are there: typed, or filled in by "use this window"
+const sizeTyped = () => $('#winW').value.trim() && $('#winH').value.trim();
+$('#winMode').addEventListener('change', e => {
+  const fixed = e.target.value === 'custom';
+  $('#customSize').hidden = !fixed;
+  if (fixed && !sizeTyped()) return $('#winW').focus();
+  saveWindow(e.target.value);
+});
+['#winW', '#winH'].forEach(id => $(id).addEventListener('change', () => { if (sizeTyped()) saveWindow('custom'); }));
+$('#winRecord').addEventListener('click', recordWindow);
+
+// ---------------- go ----------------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+load(true);
+setInterval(load, 4000);
+setInterval(() => { if (S.data && !S.offline) renderList(); }, 60000);
+</script>
+</body>
+</html>
