@@ -377,6 +377,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .55); }
 dialog.task { width: min(700px, calc(100vw - 24px)); }
 .task .prompt { width: 100%; height: auto; min-height: 140px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.starters { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: baseline; }
 .chip { display: inline-flex; align-items: center; height: 22px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg); }
 .chip button { height: 100%; padding: 0 8px; border: 0; background: none; color: var(--text); cursor: pointer; }
 .chip button:hover { color: var(--hi); }
@@ -2775,7 +2776,9 @@ function paintSetup() {
       + (r.projectMd ? md('project', 'this project', r.projectMd) : '<div class="dim">pick a project folder above for its own CLAUDE.md</div>');
   } else if (setupTab === 'agents') {
     const names = new Set(r.agents.map(a => a.file));
-    const starters = Object.entries(r.starters).map(([n, d]) => `<button class="tb" type="button" data-starter="${n}" title="${esc(d)}" ${names.has(n) ? 'disabled' : ''}>+ ${n}</button>`).join('');
+    const groups = [...new Set(r.starters.map(s => s.group))];
+    const starters = groups.map(g => `<span class="dim">${esc(g)}</span><div class="chips">${r.starters.filter(s => s.group === g).map(s =>
+      `<button class="tb" type="button" data-starter="${esc(s.name)}" title="${esc(s.description)}" ${names.has(s.name) ? 'disabled' : ''}>+ ${esc(s.name)}</button>`).join('')}</div>`).join('');
     el.innerHTML = (agentEdit ? `<div class="sec-h"><b>${esc(agentEdit.file)}</b><span class="dim">${esc(agentEdit.scope)}</span><span class="grow"></span>
         <button class="tb" type="button" data-acancel>cancel</button><button class="tb tb--go" type="button" data-asave>save</button></div>
         <textarea class="in" id="agentText" spellcheck="false">${esc(agentEdit.text)}</textarea>` : '')
@@ -2784,7 +2787,7 @@ function paintSetup() {
           <span><button class="tb tb--bare" type="button" data-aedit="${i}">edit</button><button class="tb tb--bare" type="button" data-adel="${i}">remove</button></span>
           <span class="d">${esc(a.description)}</span></div>`).join('') : '<div class="dim">no custom agents yet</div>')
       + `<div class="sec-h"><span>add a starter</span><select class="in" id="starterScope" aria-label="For"><option value="global">for you (every project)</option>
-          ${r.cwd ? '<option value="project">for this project</option>' : ''}</select></div><div class="chips">${starters}</div>`;
+          ${r.cwd ? '<option value="project">for this project</option>' : ''}</select></div><div class="starters">${starters}</div>`;
   } else if (setupTab === 'skills') {
     el.innerHTML = `<div class="dim">Skills are folders with a SKILL.md that Claude loads when a task needs them. To make one, ask Claude: "make a skill that…".</div>`
       + (r.skills.length ? r.skills.map(k => `<div class="ag" title="${esc(k.path)}"><span><b>${esc(k.name)}</b> <span class="dim">${esc(k.scope)}</span></span><span></span>
