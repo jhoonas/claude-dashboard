@@ -803,7 +803,9 @@ function renderList() {
   if (dragSid) return;                           // nor the row being dragged onto the panes
   const gs = groups();
   S.order = gs.flatMap(g => g.items.map(s => s.id));
-  if (!S.order.includes(S.active)) { S.active = S.order[0] || null; lsSet('active', S.active); S.follow = true; }
+  if (!S.order.includes(S.active)) {             // the main session left the list (search, folder, ended): not a side-pane one
+    S.active = S.order.find(id => !inSplit(id)) || null; lsSet('active', S.active); S.follow = true;
+  }
   const el = $('#list');
   if (!S.order.length) {
     el.innerHTML = `<div class="empty-note">${S.q ? `no sessions match "${esc(S.q)}". search covers titles, prompts and folder paths.`
@@ -1172,6 +1174,7 @@ function renderSplit() {
     const s = byId(id), st = state(s), t = termOf(s);
     const head = `<span class="st st--${st.key}">[${st.word}]</span><span class="t">${esc(s.title)}</span>
       <span class="dir">${esc(s.attempt ? `attempt ${s.attempt.n}` : baseName(s.cwd))}</span><span class="grow"></span>
+      ${t && canOpenHere(s) ? '<button class="tb tb--go" data-popen title="Its Claude has ended: resume it here">open here</button>' : ''}
       <button class="tb tb--bare" data-pclose aria-label="Close this pane" title="Close this pane (the session keeps running)">×</button>`;
     const bar = el.querySelector('.px-bar'), body = el.querySelector('.px-body');
     if (bar.innerHTML !== head) bar.innerHTML = head;
@@ -1202,13 +1205,19 @@ async function openBeside(id) {
   }
   S.split.push(id); saveSplit();
   renderSplit();
-  if (!termOf(s)?.alive && !s.running && !s.pseudo && S.data.termsAvailable) {   // not running anywhere: start it here
-    try {
-      await api('/api/resume', { ids: [id], where: 'app' });
-      await load(true);
-    } catch (e) { say(e.message, 'err'); }
-  }
+  if (canOpenHere(s)) return openInPane(id);            // not running anywhere: start it in its pane
   focusPane(id);
+}
+
+const canOpenHere = s => !!s && !s.pseudo && !termOf(s)?.alive && (!s.running || !!s.bg) && S.data.termsAvailable;
+async function openInPane(id) {                         // start (or attach to) a session here, shown in its side pane
+  const s = byId(id);
+  try {
+    if (s?.bg) await api('/api/bg', { action: 'attach', id: s.bg.id });
+    else await api('/api/resume', { ids: [id], where: 'app' });
+    await load(true);
+    focusPane(id);
+  } catch (err) { say(err.message, 'err'); }
 }
 
 function focusPane(id) {
@@ -1226,15 +1235,7 @@ $('#panes').addEventListener('click', async e => {
   if (!pane) return;
   const id = pane.dataset.sid;
   if (e.target.closest('[data-pclose]')) { S.split = S.split.filter(x => x !== id); saveSplit(); return renderSplit(); }
-  if (e.target.closest('[data-popen]')) {
-    const s = byId(id);
-    try {
-      if (s?.bg) await api('/api/bg', { action: 'attach', id: s.bg.id });
-      else await api('/api/resume', { ids: [id], where: 'app' });
-      await load(true); focusPane(id);
-    } catch (err) { say(err.message, 'err'); }
-    return;
-  }
+  if (e.target.closest('[data-popen]')) return openInPane(id);
   if (e.target.closest('.px-bar')) toMain(id);            // the header: swap this pane with the main one
 });
 
@@ -1250,7 +1251,8 @@ function toMain(id) {
 let dragSid = null;
 $('#list').addEventListener('dragstart', e => {
   const it = e.target.closest?.('.item');
-  if (!it || e.target.closest('.rename')) return;
+  if (e.target.closest?.('.rename')) return e.preventDefault();   // selecting text in the name field, not dragging the row
+  if (!it) return;
   dragSid = it.dataset.id;
   e.dataTransfer.setData('application/x-claude-session', dragSid);
   e.dataTransfer.effectAllowed = 'copy';
@@ -1709,7 +1711,7 @@ async function deleteSessions(ids) {
   if (!ids.length) return say('end the session before deleting it', 'err');
   const one = ids.length === 1 ? byId(ids[0]).title : null;
   // after deleting the selected session, select its neighbour rather than jumping to the top
-  const at = S.order.indexOf(S.active), next = S.order.slice(at + 1).concat(S.order.slice(0, at).reverse()).find(x => !ids.includes(x));
+  const at = S.order.indexOf(S.active), next = S.order.slice(at + 1).concat(S.order.slice(0, at).reverse()).find(x => !ids.includes(x) && !inSplit(x));
   try {
     const r = await api('/api/delete', { ids });
     r.deleted.forEach(id => S.marked.delete(id));
@@ -2067,7 +2069,7 @@ function addFolderInput(value = '') {
 function setTaskButtons() {
   const go = $('#taskGo'), alt = $('#taskAlt'), bg = $('#taskBg');
   if (S.taskMode === 'queue') {
-    const s = byId(S.active), ready = s?.running && s.running.status !== 'busy' && !s.running.waitingFor;
+    const s = S.data.sessions.find(x => x.term === S.taskTerm), ready = s?.running && s.running.status !== 'busy' && !s.running.waitingFor;
     go.textContent = ready ? 'send' : 'queue'; alt.hidden = bg.hidden = true;
     $('#taskHint').textContent = ready ? 'claude is ready: it goes in now' : 'goes in when claude is ready';
     return;
@@ -2310,6 +2312,8 @@ async function forkSession(id) {
 async function bgAttach(id) {
   const s = byId(id);
   if (!s?.bg) return;
+  if (inSplit(id)) return openInPane(id);       // shown beside: open it in its own pane
+  if (id !== S.active) toMain(id);              // right-click doesn't select: bring it to the main pane first
   try {
     const r = await api('/api/bg', { action: 'attach', id: s.bg.id });
     S.focusTerm = r.term.id;
