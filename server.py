@@ -905,7 +905,32 @@ def build_payload() -> dict:
         'termsAvailable': PtyProcess is not None and ws_serve is not None,
         'wsPort': WS_PORT,
         'wsToken': WS_TOKEN,
+        'page': page_version(),
     }
+
+
+SERVER_HASH = hashlib.sha1(Path(__file__).read_bytes()).digest()   # the code this process runs
+_page_ver = {'key': None, 'ver': ''}
+
+
+def page_version(body: bytes | None = None) -> str:
+    """Version of the page as this server would serve it now: dashboard.html plus the running server code.
+    An open page whose version differs reloads itself."""
+    if body is None:
+        try:
+            st = PAGE_FILE.stat()
+        except OSError:
+            return ''
+        if (st.st_mtime_ns, st.st_size) == _page_ver['key']:
+            return _page_ver['ver']
+        try:
+            body = PAGE_FILE.read_bytes()
+        except OSError:
+            return ''
+        _page_ver['key'] = (st.st_mtime_ns, st.st_size)
+        _page_ver['ver'] = hashlib.sha1(SERVER_HASH + body).hexdigest()[:12]
+        return _page_ver['ver']
+    return hashlib.sha1(SERVER_HASH + body).hexdigest()[:12]
 
 
 # --------------------------------------------------------------------------
@@ -2770,7 +2795,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if path in ('/', '/index.html'):
-                return self._send(200, PAGE_FILE.read_bytes(), 'text/html; charset=utf-8')
+                body = PAGE_FILE.read_bytes()
+                return self._send(200, body.replace(b'__PAGE_VERSION__', page_version(body).encode()), 'text/html; charset=utf-8')
             static = self._static_file(path)
             if static:
                 return self._send(200, static.read_bytes(), STATIC_TYPES[static.suffix])

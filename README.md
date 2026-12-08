@@ -152,3 +152,4 @@ Everything saves as you change it. Hover a setting for what it does.
   - Sessions open in the app are ended gently and then resumed in the app automatically. Anything Claude was in the middle of is interrupted; type "continue" there.
   - `restart.py --when-idle` waits until no in-app session is working first.
   - What happened is written to `data/restart.log`.
+  - An open dashboard window reloads itself when the server or page has changed. It waits while a dialog is open or a text field has focus.

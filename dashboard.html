@@ -557,6 +557,14 @@ const S = {
 };
 Object.defineProperty(S, 'split', { get: () => S.cols.flat() });   // every session in a side pane
 const BASE_TITLE = document.title;
+const PAGE_VERSION = '__PAGE_VERSION__';        // filled in by the server; /api/sessions carries the current one
+// the server or this page changed since it loaded: reload, but not while a dialog is open or a field has focus
+function reloadIfStale(d) {
+  if (!d.page || d.page === PAGE_VERSION || PAGE_VERSION.startsWith('__')) return;
+  const a = document.activeElement;
+  const typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !a.classList.contains('xterm-helper-textarea');
+  if (!document.querySelector('dialog[open]') && !typing) location.reload();
+}
 
 // ---------------- data ----------------
 async function api(path, body) {
@@ -574,6 +582,7 @@ function load(force) {
   inflight = (async () => {
     try {
       const d = await api('/api/sessions');
+      reloadIfStale(d);
       const sig = JSON.stringify([d.sessions, d.settings, d.autostart, d.startMenu, d.terms, d.prompts, d.attempts]);
       const wasOffline = S.offline;
       S.offline = false;
