@@ -1874,7 +1874,9 @@ def activity_view(sid: str, scope: str = 'turn') -> dict:
         runs = {}
         for wf in sorted((base / 'workflows').glob('wf_*.json')):
             w = read_json(wf, {}) or {}
-            runs[w.get('runId') or wf.stem] = {'name': w.get('workflowName') or wf.stem, 'status': w.get('status'), 'task': w.get('taskId')}
+            runs[w.get('runId') or wf.stem] = {'name': w.get('workflowName') or wf.stem, 'status': w.get('status'), 'task': w.get('taskId'),
+                                               'start': w.get('startTime'), 'dur': w.get('durationMs')}
+        run_of_task = {r['task']: r for r in runs.values() if r.get('task')}
         # which helper belongs to which call: by the call's id, or (workflow agents) by the Workflow call's background task
         owner = {cid: aid for aid, st in states.items() for cid in st['calls']}
         by_task = {c.get('bg'): (aid, cid) for aid, st in states.items() for cid, c in st['calls'].items() if c.get('bg')}
@@ -1893,8 +1895,13 @@ def activity_view(sid: str, scope: str = 'turn') -> dict:
                     parent = 'main'                    # not linkable: still shown, under the main agent
             if aid == 'main':
                 done = not busy
+            elif meta.get('workflow'):                 # workflow agents: their run's status (their own record has none)
+                status = runs.get(meta['workflow'], {}).get('status')
+                done = status not in (None, 'running', 'pending') if status else not busy
             else:                                      # a background helper can work on after the main Claude is idle
                 done = bool(meta['finished']) if 'finished' in meta else not busy
+            if aid != 'main' and since and (st['last'] or 0) < since:
+                done = True                            # left over from an earlier Claude process
             done = done or not live                    # the session ended: nothing of it runs any more
             agents.append({'id': aid, 'parent': parent, 'via': via,
                            'label': 'claude' if aid == 'main' else (meta.get('description') or meta.get('agentType') or 'agent'),
@@ -1916,10 +1923,15 @@ def activity_view(sid: str, scope: str = 'turn') -> dict:
                 if c.get('bg'):                        # a background command: the result came back at once; it ran on
                     fin = st['bg_done'].get(cid) or main['bg_done'].get(cid)
                     stop = st['bg_stopped'].get(c['bg']) or main['bg_stopped'].get(c['bg'])
+                    wrun = run_of_task.get(c['bg'])        # a Workflow call: its run says how it went
                     if fin:
                         c['bgEnd'], c['bgState'] = fin
                     elif stop:
                         c['bgEnd'], c['bgState'] = stop, 'stopped'
+                    elif wrun and wrun.get('status') not in (None, 'running', 'pending'):
+                        start, dur = wrun.get('start'), wrun.get('dur')
+                        c['bgEnd'] = int(start) + int(dur) if isinstance(start, (int, float)) and isinstance(dur, (int, float)) else st['last']
+                        c['bgState'] = wrun['status']
                     else:                              # no end recorded: running if its Claude still is, else it ended with it
                         c['bgEnd'], c['bgState'] = None, 'running' if live and this_process else 'unknown'
                 calls.append(c)

@@ -1646,7 +1646,7 @@ async function refreshActivity(force) {
     const r = await api(`/api/activity?scope=${scope}&id=${encodeURIComponent(id)}`);
     if (id !== S.active || scope !== S.actScope || !$('#act')) return;
     // redraw when something changed; while Claude works, time moves on, so every time
-    const changed = force || !S.act || S.act.for !== id || S.act.sig !== r.sig || r.busy || S.act.busy !== r.busy;
+    const changed = force || !S.act || S.act.for !== id || S.act.sig !== r.sig || (r.busy && !S.actHover) || S.act.busy !== r.busy;
     S.act = Object.assign(r, { for: id });
     if (changed) paintActivity();
   } catch (e) {
@@ -1671,9 +1671,16 @@ function agentOrder(d) {
   return out;
 }
 
+// a selected node is remembered by what it is (side + key), so it stays selected as nodes come and go
+const actNode = (d, key) => (key.startsWith('l:') ? d.flows.in : d.flows.out.concat(d.flows.both)).find(n => n.key === key.slice(2));
+
 function paintActivity() {
   const d = S.act;
   if (!d || !$('#act')) return;
+  const sel = S.actSel || '';                           // what's lit up follows the data: new calls of a selected node count too
+  if (sel.startsWith('n:') && !actNode(d, sel.slice(2))) S.actSel = null;
+  S.actHl = sel.startsWith('n:') && S.actSel ? new Set(actNode(d, sel.slice(2)).ids)
+    : sel.startsWith('a:') ? new Set(d.calls.filter(c => c.agent === sel.slice(2)).map(c => c.id)) : null;
   const calls = d.calls, fails = calls.filter(c => c.state === 'fail').length, helpers = d.agents.filter(a => a.id !== 'main').length;
   const last = calls.reduce((m, c) => Math.max(m, c.end || d.now, c.bgEnd || 0), d.start);
   const running = calls.filter(c => c.state === 'running' || c.bgState === 'running');
@@ -1708,7 +1715,7 @@ function paintMap(d) {
   };
   const node = (n, x, y, key) => {
     const chars = Math.max(4, Math.floor((colW - 52) / 7.3));
-    return `<g class="node ${n.running ? 'run' : ''} ${S.actSel === 'n:' + key ? 'sel' : ''}" data-anode="${key}" transform="translate(${x},${y - 10})">
+    return `<g class="node ${n.running ? 'run' : ''} ${S.actSel === 'n:' + key ? 'sel' : ''}" data-anode="${esc(key)}" transform="translate(${x},${y - 10})">
       <title>${esc([n.label, ...(n.titles || []).filter(t => t !== n.label)].join('\n'))}</title>
       <rect width="${colW}" height="20" rx="2"></rect><rect width="3" height="20" fill="${kc(n.kind)}"></rect>
       <text x="9" y="14">${esc((n.side === 'both' ? '⇄ ' : '') + clipTxt(n.label, chars))}</text>
@@ -1717,12 +1724,12 @@ function paintMap(d) {
   let edges = '', nodes = '', tree = '';
   left.forEach((n, i) => {
     const y = yAt(i, left.length);
-    nodes += node(n, xL, y, 'l' + i);
+    nodes += node(n, xL, y, 'l:' + n.key);
     for (const [a, c] of Object.entries(n.agents)) { const p = aPos.get(agentOf(a)); if (p) edges += curve(xL + colW, y, p.x, p.y, n.kind, wOf(c), n.running); }
   });
   right.forEach((n, i) => {
     const y = yAt(i, right.length);
-    nodes += node(n, xR, y, 'r' + i);
+    nodes += node(n, xR, y, 'r:' + n.key);
     for (const [a, c] of Object.entries(n.agents)) { const p = aPos.get(agentOf(a)); if (p) edges += curve(p.x + p.w, p.y, xR, y, n.kind, wOf(c), n.running); }
   });
   aNodes.forEach(a => {
@@ -1820,7 +1827,7 @@ function showActInfo() {
       `${fmtDur((c.end || d.now) - c.start)} ${c.state}`, c.bg ? `background ${c.bgState}${c.bgEnd ? ' after ' + fmtDur(c.bgEnd - c.start) : ''}` : '',
       c.err || ''].filter(Boolean).join(' · ');
   } else if (sel.startsWith('n:')) {
-    const side = sel[2] === 'l' ? d.flows.in : d.flows.out.concat(d.flows.both), n = side[+sel.slice(3)];
+    const n = actNode(d, sel.slice(2));
     if (n) txt = `${n.label} · ${n.n} call${n.n === 1 ? '' : 's'}${n.fail ? `, ${n.fail} failed` : ''}${n.titles?.length ? ' · ' + n.titles.join(' · ') : ''}`;
   } else if (sel.startsWith('a:')) {
     const a = d.agents.find(x => x.id === sel.slice(2)), n = d.calls.filter(c => c.agent === sel.slice(2)).length;
@@ -1842,20 +1849,16 @@ $('#panes').addEventListener('click', e => {
     return refreshActivity(true);
   }
   const call = e.target.closest('[data-acall]'), nd = e.target.closest('[data-anode]'), ag = e.target.closest('[data-aagent]');
-  if (call) { S.actSel = 'c:' + call.dataset.acall; S.actHl = null; }
-  else if (nd) {
-    const key = nd.dataset.anode, d = S.act;
-    const n = (key[0] === 'l' ? d.flows.in : d.flows.out.concat(d.flows.both))[+key.slice(1)];
-    S.actSel = S.actSel === 'n:' + key ? null : 'n:' + key;
-    S.actHl = S.actSel && n ? new Set(n.ids) : null;
-  } else if (ag) {
-    const id = ag.dataset.aagent;
-    S.actSel = S.actSel === 'a:' + id ? null : 'a:' + id;
-    S.actHl = S.actSel ? new Set(S.act.calls.filter(c => c.agent === id).map(c => c.id)) : null;
-  } else if (e.target.closest('svg')) { S.actSel = null; S.actHl = null; }
+  if (call) S.actSel = 'c:' + call.dataset.acall;
+  else if (nd) S.actSel = S.actSel === 'n:' + nd.dataset.anode ? null : 'n:' + nd.dataset.anode;
+  else if (ag) S.actSel = S.actSel === 'a:' + ag.dataset.aagent ? null : 'a:' + ag.dataset.aagent;
+  else if (e.target.closest('svg')) S.actSel = null;
   else return;
   paintActivity();
 });
+// while the mouse is over the drawing, only real changes redraw it (a tooltip would vanish with every 2.5 s refresh)
+$('#panes').addEventListener('pointermove', e => { S.actHover = !!e.target.closest?.('#act svg'); });
+$('#panes').addEventListener('pointerleave', () => { S.actHover = false; });
 
 // ---------------- parallel attempts ----------------
 async function keepAttempt(id) {
