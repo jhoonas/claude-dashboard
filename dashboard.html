@@ -139,6 +139,27 @@ body.resizing .list.closing .splitter::after { background: var(--red); }
 
 /* detail */
 .detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* split screen: the main pane (everything) plus up to three side panes (a session's terminal). 2: side by side;
+   3: main on the left, two stacked on the right; 4: a 2x2 grid. The 1px gap shows as the line between panes. */
+.panes { display: grid; min-width: 0; min-height: 0; gap: 1px; background: var(--line); grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.panes > * { background: var(--bg); }
+.panes[data-n="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.panes[data-n="3"], .panes[data-n="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.panes[data-n="3"] > .detail { grid-row: span 2; }
+.pane-x { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.px-bar { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--line); background: var(--bg-1); white-space: nowrap; cursor: pointer; }
+.px-bar .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.pane-x:focus-within .px-bar .t, .pane-x.flash .px-bar .t { color: var(--hi); }
+.pane-x.flash .px-bar { box-shadow: inset 0 -2px 0 var(--green); }
+.px-bar .dir { flex: 0 1 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+.px-bar .tb { height: 22px; padding: 0 7px; }
+.px-body { flex: 1; min-height: 0; position: relative; background: var(--t-bg); }
+.px-body .term-wrap { inset: 4px 2px 2px 8px; }
+.px-msg { padding: 14px 12px; color: var(--dim); }
+.panes.drop-on { outline: 2px dashed var(--green-2); outline-offset: -3px; }
+.item.in-split { box-shadow: inset 2px 0 0 var(--line-2); }
+.item.is-menu:not(.is-active) { background: var(--bg-1); box-shadow: inset 0 0 0 1px var(--line-2); }
 /* one line: status, title, folder | view tabs, close | open buttons, info, menu. Details only when "info" is on. */
 .d-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 38px; padding: 5px 8px 5px 12px;
   border-bottom: 1px solid var(--line); background: var(--bg-1); }
@@ -331,6 +352,8 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
 .task-foot .tb { height: 26px; }
 
 @media (max-width: 900px) {
+  .panes[data-n] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }   /* narrow: the main pane only */
+  .panes > .pane-x { display: none; }
   .work { grid-template-columns: minmax(0, 1fr); grid-template-rows: 42vh minmax(0, 1fr); }
   .work.list-off { grid-template-rows: minmax(0, 1fr); }
   .list { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -364,7 +387,9 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
     <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-controls="sessionList" aria-label="Session list width"
       tabindex="0" title="Drag to resize · drag to the left edge to hide · double-click for the default width"></div>
   </aside>
-  <main class="detail" id="detail"><div class="placeholder">reading session logs…</div></main>
+  <div class="panes" id="panes" data-n="1">
+    <main class="detail" id="detail"><div class="placeholder">reading session logs…</div></main>
+  </div>
 </div>
 
 <div class="toast" role="status"><span class="msg" id="msg"></span></div>
@@ -484,6 +509,7 @@ const S = {
   wrap: ls('wrap', true), follow: true, progScrollAt: 0,
   notify: ls('notify', true), prev: null, unseen: new Set(),   // "done" / "needs you" watch
   taskMode: 'new', taskTerm: null,                             // the task box: a new task, or a prompt queued for a terminal
+  split: ls('split', []),                                      // sessions in the side panes (ids), next to the main pane
 };
 const BASE_TITLE = document.title;
 
@@ -547,6 +573,10 @@ function prepare(d) {
       if (it) { s.attempt = { gid: g.id, n: it.n, of: g.items.length, repoName: g.repoName, repo: g.repo }; break; }
     }
   }
+  S.split = S.split.map(id => {                        // same for a new session in a side pane
+    const t = id.startsWith('t:') ? d.termsById[id.slice(2)] : null;
+    return t?.sid && known.has(t.sid) ? t.sid : id;
+  });
   if (S.active?.startsWith('t:')) {                    // the placeholder hands over once Claude saves the session
     const t = d.termsById[S.active.slice(2)];
     if (t?.sid && known.has(t.sid)) { S.active = t.sid; lsSet('active', t.sid); }
@@ -558,7 +588,7 @@ const byId = id => S.data?.sessions.find(s => s.id === id);
 // ---------------- "done" and "needs you" ----------------
 // A session that stops working, or opens a permission prompt / question, while you look elsewhere gets a Windows
 // notification (while this window is open), a count in the window title, and a bold status word in the list.
-const lookingAt = id => S.active === id && document.hasFocus() && !document.hidden;
+const lookingAt = id => (S.active === id || S.split.includes(id)) && document.hasFocus() && !document.hidden;
 function watchSessions(d) {
   const first = S.prev === null, next = new Map();
   for (const s of d.sessions) {
@@ -602,7 +632,7 @@ function showUnseen() {
   document.title = (n ? `(${n}) ` : '') + BASE_TITLE;
   try { (n ? navigator.setAppBadge?.(n) : navigator.clearAppBadge?.())?.catch?.(() => {}); } catch {}
 }
-window.addEventListener('focus', () => { if (S.active) markSeen(S.active); });
+window.addEventListener('focus', () => { for (const id of [S.active, ...S.split]) if (id) markSeen(id); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && document.hasFocus() && S.active) markSeen(S.active); });
 // Edge asks once; a click is needed before it may ask
 if (S.notify && 'Notification' in window && Notification.permission === 'default') {
@@ -770,6 +800,7 @@ function renderDir(fl) {
 
 function renderList() {
   if (S.editing && $('#list .rename')) return;   // don't wipe a name being typed; the list catches up when it's saved
+  if (dragSid) return;                           // nor the row being dragged onto the panes
   const gs = groups();
   S.order = gs.flatMap(g => g.items.map(s => s.id));
   if (!S.order.includes(S.active)) { S.active = S.order[0] || null; lsSet('active', S.active); S.follow = true; }
@@ -817,7 +848,8 @@ function itemHTML(s, scoped) {
     ? `<input class="rename" value="${esc(s.title)}" maxlength="120" spellcheck="false" autocomplete="off" aria-label="New name for this session"
          placeholder="${esc(s.renamed && s.claudeTitle ? s.claudeTitle : 'empty = claude\'s own title')}" title="Enter to save · Esc to cancel · empty to go back to Claude's title">`
     : `<span class="name ${s.titleSource === 'prompt' ? 'from-prompt' : ''}" title="${esc(s.title)}">${esc(s.title)}</span>${right}`;
-  return `<div class="item ${active ? 'is-active' : ''} ${S.unseen.has(s.id) ? 'unseen' : ''}" id="it-${s.id}" data-id="${s.id}" role="option" aria-selected="${active}">
+  return `<div class="item ${active ? 'is-active' : ''} ${S.unseen.has(s.id) ? 'unseen' : ''} ${inSplit(s.id) ? 'in-split' : ''}" id="it-${s.id}" data-id="${s.id}"
+    role="option" aria-selected="${active}" draggable="true">
     <span class="lead">${lead}</span>
     ${name}
     ${sub ? `<span class="sub ${s.cwdExists ? '' : 'gone'}" title="${esc(subTitle)}">${sub}</span>` : ''}
@@ -836,7 +868,7 @@ function renderDetail() {
   if (!s) {
     el.innerHTML = `<div class="d-bar">${setBtn}</div><div class="placeholder">${S.order.length ? 'select a session' : 'nothing to show'}</div>`;
     S.detailKey = null;
-    return;
+    return renderSplit();
   }
   const mode = paneMode(s), key = `${s.id}|${mode}|${s.term || ''}`;
   if (S.detailKey !== key || !$('#dtitle')) {
@@ -874,6 +906,7 @@ function renderDetail() {
     S.topSig = sig;
   }
   renderOutTools();
+  renderSplit();
 }
 
 function titleHTML(s) {
@@ -1075,8 +1108,7 @@ function termKeys(t, e) {
   return true;
 }
 
-function mountTerm(id) {
-  const host = $('#termHost');
+function mountTerm(id, host = $('#termHost')) {
   if (!host) return;
   const t = ensureXterm(id);
   if (!t) {
@@ -1107,13 +1139,137 @@ function syncTerms(d) {   // forget terminals the server no longer has
   }
 }
 
-function fitShownTerm() {
-  const w = $('#termHost .term-wrap');
-  const t = w && [...XT.values()].find(x => x.wrap === w);
-  if (t) fitTerm(t);
+function fitShownTerm() {                 // every terminal on screen (main and side panes) gets its own size
+  for (const t of XT.values()) if (t.opened && t.wrap.isConnected) fitTerm(t);
 }
 // while the list is being dragged, Claude's screen is resized once at the end, not on every pixel
-new ResizeObserver(() => { if (!document.body.classList.contains('resizing')) fitShownTerm(); }).observe($('#detail'));
+new ResizeObserver(() => { if (!document.body.classList.contains('resizing')) fitShownTerm(); }).observe($('#panes'));
+
+// ---------------- split screen: side panes next to the main pane ----------------
+// A session is in one pane at most. Its terminal (xterm) moves between panes; the list's selection stays on the
+// main pane's session, and choosing a session that's in a side pane focuses that pane instead of moving it.
+const SPLIT_MAX = 3;
+const inSplit = id => S.split.includes(id);
+function saveSplit() { lsSet('split', S.split); }
+
+function renderSplit() {
+  const panes = $('#panes');
+  if (!S.data) return;
+  // a pane goes only when its session is gone for good, not while its terminal restarts
+  const before = S.split.join();
+  S.split = S.split.filter((id, i, a) => byId(id) && id !== S.active && a.indexOf(id) === i).slice(0, SPLIT_MAX);
+  if (S.split.join() !== before) saveSplit();
+  for (const el of [...panes.querySelectorAll('.pane-x')]) if (!inSplit(el.dataset.sid)) el.remove();
+  S.split.forEach((id, i) => {
+    let el = [...panes.querySelectorAll('.pane-x')].find(x => x.dataset.sid === id);
+    if (!el) {
+      el = document.createElement('section');
+      el.className = 'pane-x'; el.dataset.sid = id;
+      el.innerHTML = '<div class="px-bar" title="Click to make this the main pane"></div><div class="px-body"></div>';
+      panes.appendChild(el);
+    }
+    el.style.order = i + 1;
+    const s = byId(id), st = state(s), t = termOf(s);
+    const head = `<span class="st st--${st.key}">[${st.word}]</span><span class="t">${esc(s.title)}</span>
+      <span class="dir">${esc(s.attempt ? `attempt ${s.attempt.n}` : baseName(s.cwd))}</span><span class="grow"></span>
+      <button class="tb tb--bare" data-pclose aria-label="Close this pane" title="Close this pane (the session keeps running)">×</button>`;
+    const bar = el.querySelector('.px-bar'), body = el.querySelector('.px-body');
+    if (bar.innerHTML !== head) bar.innerHTML = head;
+    const key = t ? 't:' + t.id : s.running ? 'elsewhere' : 'off';
+    if (el.dataset.key !== key || (t && !body.contains(XT.get(t.id)?.wrap))) {
+      el.dataset.key = key;
+      body.innerHTML = '';
+      if (t) mountTerm(t.id, body);
+      else body.innerHTML = s.running && !s.bg
+        ? `<div class="px-msg">running in a ${extName()} window. close it there, then open it here.</div>`
+        : `<div class="px-msg">${s.bg ? 'background agent' : 'not running'} · <button class="tb tb--go" data-popen>open here</button></div>`;
+    }
+  });
+  const n = String(1 + S.split.length);
+  if (panes.dataset.n !== n) { panes.dataset.n = n; requestAnimationFrame(fitShownTerm); }
+  document.querySelectorAll('#list .item').forEach(it => it.classList.toggle('in-split', inSplit(it.dataset.id)));
+}
+
+// right-click → "open beside", or drag a session from the list onto the panes
+async function openBeside(id) {
+  const s = byId(id);
+  if (!s) return;
+  if (id === S.active) return say('that one is already in the main pane');
+  if (inSplit(id)) return focusPane(id);
+  if (S.split.length >= SPLIT_MAX) {
+    const out = S.split.pop();
+    say(`at most ${SPLIT_MAX + 1} panes: "${byId(out)?.title || 'one'}" made room`);
+  }
+  S.split.push(id); saveSplit();
+  renderSplit();
+  if (!termOf(s)?.alive && !s.running && !s.pseudo && S.data.termsAvailable) {   // not running anywhere: start it here
+    try {
+      await api('/api/resume', { ids: [id], where: 'app' });
+      await load(true);
+    } catch (e) { say(e.message, 'err'); }
+  }
+  focusPane(id);
+}
+
+function focusPane(id) {
+  const el = [...document.querySelectorAll('.pane-x')].find(x => x.dataset.sid === id);
+  if (!el) return;
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 700);
+  const t = termOf(byId(id));
+  if (t) XT.get(t.id)?.xt.focus();
+  if (document.hasFocus()) markSeen(id);
+}
+
+$('#panes').addEventListener('click', async e => {
+  const pane = e.target.closest('.pane-x');
+  if (!pane) return;
+  const id = pane.dataset.sid;
+  if (e.target.closest('[data-pclose]')) { S.split = S.split.filter(x => x !== id); saveSplit(); return renderSplit(); }
+  if (e.target.closest('[data-popen]')) {
+    const s = byId(id);
+    try {
+      if (s?.bg) await api('/api/bg', { action: 'attach', id: s.bg.id });
+      else await api('/api/resume', { ids: [id], where: 'app' });
+      await load(true); focusPane(id);
+    } catch (err) { say(err.message, 'err'); }
+    return;
+  }
+  if (e.target.closest('.px-bar')) toMain(id);            // the header: swap this pane with the main one
+});
+
+// into the main pane; a session from a side pane swaps places with the one there
+function toMain(id) {
+  if (!inSplit(id)) return setActive(id, true);
+  const old = S.active;
+  S.split = S.split.map(x => x === id ? old : x).filter(Boolean); saveSplit();
+  setActive(id, true);
+}
+
+// dragging a session from the list onto the panes opens it beside
+let dragSid = null;
+$('#list').addEventListener('dragstart', e => {
+  const it = e.target.closest?.('.item');
+  if (!it || e.target.closest('.rename')) return;
+  dragSid = it.dataset.id;
+  e.dataTransfer.setData('application/x-claude-session', dragSid);
+  e.dataTransfer.effectAllowed = 'copy';
+});
+const endDrag = () => { dragSid = null; $('#panes').classList.remove('drop-on'); };
+$('#list').addEventListener('dragend', endDrag);
+$('#panes').addEventListener('dragover', e => {
+  if (!e.dataTransfer.types.includes('application/x-claude-session')) return;   // files go to the terminal instead
+  e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+  $('#panes').classList.add('drop-on');
+});
+$('#panes').addEventListener('dragleave', e => { if (!$('#panes').contains(e.relatedTarget)) $('#panes').classList.remove('drop-on'); });
+$('#panes').addEventListener('drop', e => {
+  const id = e.dataTransfer.getData('application/x-claude-session');
+  endDrag();
+  if (!id) return;
+  e.preventDefault(); e.stopPropagation();
+  openBeside(id);
+}, true);
 
 function paintLog(savedScroll) {
   const out = $('#out');
@@ -1357,6 +1513,7 @@ async function reviewSession(id) {
 
 function setActive(id, scroll) {
   if (!id || id === S.active) return;
+  if (inSplit(id)) return focusPane(id);         // already on screen in a side pane: go there, don't move it
   S.active = id; lsSet('active', id);
   S.follow = true; S.paneView = 'term';
   if (document.hasFocus()) markSeen(id);
@@ -1485,6 +1642,7 @@ function openMenu(id, anchor, at) {   // at: {x, y} for a right-click menu
   m.innerHTML = `${bgItems}${queue}${end}
     ${s.running || s.pseudo ? '' : `${app ? `<button role="menuitem" data-mact="open-app" ${dis}><span>${verb} here</span>${kbd('app')}</button>` : ''}
       <button role="menuitem" data-mact="open-ext" ${dis}><span>${verb} in a ${extName()} window</span>${kbd('ext')}</button>`}
+    ${id !== S.active ? `<button role="menuitem" data-mact="beside" title="Show it next to the main pane (or drag it there from the list)"><span>${inSplit(id) ? 'go to its pane' : 'open beside'}</span></button>` : ''}
     <button role="menuitem" data-mact="task" ${dis}><span>new task in this folder…</span><kbd>n</kbd></button>
     ${more}
     ${s.pseudo ? '' : `<button role="menuitem" data-mact="changes"><span>show its changes</span></button>
@@ -1515,7 +1673,10 @@ function placeMenu(m, anchor, at) {
   m.style.left = Math.max(4, Math.min(innerWidth - mw - 4, r.right - mw)) + 'px';
   m.querySelector('button:not(:disabled)')?.focus();
 }
-function closeMenu() { $('#menu').classList.remove('open'); S.menuFor = null; }
+function closeMenu() {
+  $('#menu').classList.remove('open'); S.menuFor = null;
+  document.querySelectorAll('.item.is-menu').forEach(x => x.classList.remove('is-menu'));
+}
 
 function toggleMark(id, force) {
   const s = byId(id);
@@ -1645,6 +1806,7 @@ function act(name, id, el) {
     case 'new-ext': return newSession(id, 'external');
     case 'task': return openTask(s?.attempt?.repo || s?.cwd);
     case 'chain': return openChain(id);
+    case 'beside': return openBeside(id);
     case 'fork': return forkSession(id);
     case 'bg-attach': return bgAttach(id);
     case 'bg-rm': return s?.bg && api('/api/bg', { action: 'rm', id: s.bg.id }).then(() => { say(`removed "${s.title}"`); load(true); }, e => say(e.message, 'err'));
@@ -1653,7 +1815,7 @@ function act(name, id, el) {
     case 'pane-term': S.paneView = 'term'; return renderDetail();
     case 'pane-log': S.paneView = 'log'; renderDetail(); return refreshLog(true);
     case 'pane-changes': S.paneView = 'changes'; return renderDetail();
-    case 'changes': if (id !== S.active) setActive(id, true); S.paneView = 'changes'; return renderDetail();
+    case 'changes': if (id !== S.active) toMain(id); S.paneView = 'changes'; return renderDetail();
     case 'review': return reviewSession(id);
     case 'open-folder': return post('/api/open-folder', { id });
     case 'copy-cmd': return s && copy(resumeCmd(s), 'resume command');
@@ -1662,7 +1824,7 @@ function act(name, id, el) {
     case 'hide': return s && post('/api/mark', { id, field: 'hidden', value: !s.hidden }, s.hidden ? 'back in the list' : 'hidden. find it under "hidden" below the list');
     case 'dismiss': return post('/api/dismiss', { ids: [id] }, 'dismissed');
     case 'mark': return toggleMark(id);
-    case 'info': { const other = id && id !== S.active; if (other) setActive(id); return setInfo(other || !S.info); }
+    case 'info': { const other = id && id !== S.active; if (other) toMain(id); return setInfo(other || !S.info); }
     case 'rename': return startRename(id);
     case 'end': return endSession(id);
     case 'delete': return deleteSessions(S.marked.has(id) && S.marked.size > 1 ? [...S.marked] : [id]);
@@ -1728,6 +1890,7 @@ document.addEventListener('click', e => {
   const item = e.target.closest('.item');
   if (item) {
     if (e.ctrlKey || e.metaKey) return toggleMark(item.dataset.id);   // ctrl+click marks for "resume N"
+    if (inSplit(item.dataset.id)) return focusPane(item.dataset.id);  // shown beside: type there
     setActive(item.dataset.id); $('#list').focus({ preventScroll: true });
   }
 });
@@ -1741,17 +1904,20 @@ $('#list').addEventListener('contextmenu', e => {
   const item = e.target.closest('.item');
   if (!item || !S.data || e.target.classList.contains('rename')) return;   // the name field keeps its own copy/paste menu
   e.preventDefault();
-  setActive(item.dataset.id);
+  // the row lights up while its menu is open, but the main pane stays as it is (so "open beside" can put it next to it)
+  document.querySelectorAll('.item.is-menu').forEach(x => x.classList.remove('is-menu'));
+  item.classList.add('is-menu');
   openMenu(item.dataset.id, null, { x: e.clientX, y: e.clientY });
 });
 
 $('#dir').addEventListener('change', e => { S.scope = e.target.value; lsSet('scope', S.scope); S.showHidden = false; render(); });
 $('#q').addEventListener('input', e => { S.q = e.target.value; render(); fullText(); });
 
-function move(delta) {
-  if (!S.order.length) return;
-  const i = S.order.indexOf(S.active);
-  setActive(S.order[Math.max(0, Math.min(S.order.length - 1, i < 0 ? 0 : i + delta))], true);
+function move(delta) {                          // sessions shown in side panes are stepped over
+  const order = S.order.filter(id => !inSplit(id));
+  if (!order.length) return;
+  const i = order.indexOf(S.active);
+  setActive(order[Math.max(0, Math.min(order.length - 1, i < 0 ? 0 : i + delta))], true);
 }
 
 document.addEventListener('keydown', e => {

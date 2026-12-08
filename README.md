@@ -109,6 +109,7 @@ This works by giving the shortcut the taskbar ID Edge uses for the dashboard win
 Sessions can run inside the dashboard: **open here** (or **start here** in the new-task box) starts Claude in a terminal in the right-hand pane. Type into it exactly as in cmd.
 
 - **Ctrl+C** copies when text is selected, and otherwise goes to Claude. **Ctrl+V** pastes. **Shift+Enter** adds a new line in your prompt.
+- **Split screen:** right-click a session → **open beside**, or drag it from the list onto the terminal area. Up to 4 sessions show at once: two side by side, three as the main pane plus two stacked, four as a grid. Each side pane is that session's live terminal; type in it directly. Click a side pane's header to swap it into the main pane (which has the log, changes, details and menu), and **×** to close it (the session keeps running). Picking a session that's in a side pane, in the list, jumps to its pane; `j`/`k` skip it. The split is remembered; narrow windows show the main pane only.
 - **Screenshots and files:** paste a screenshot with Ctrl+V, or drop files on the terminal. They're saved in `data\uploads` (kept 14 days) and their path is typed into the prompt, so Claude can look at them.
 - Closing the dashboard window doesn't stop the session. Reopen the window, or press F5, and the screen comes back.
 - **···** → **end session** ends Claude. It asks for a second click first.
