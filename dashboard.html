@@ -139,14 +139,19 @@ body.resizing .list.closing .splitter::after { background: var(--red); }
 
 /* detail */
 .detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-/* split screen: the main pane (everything) plus up to three side panes (a session's terminal). 2: side by side;
-   3: main on the left, two stacked on the right; 4: a 2x2 grid. The 1px gap shows as the line between panes. */
-.panes { display: grid; min-width: 0; min-height: 0; gap: 1px; background: var(--line); grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.panes > * { background: var(--bg); }
-.panes[data-n="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.panes[data-n="3"], .panes[data-n="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
-.panes[data-n="3"] > .detail { grid-row: span 2; }
+/* split screen: columns of panes. The first column has the main pane (everything) on top; side panes show a
+   session's terminal. Thin "+" strips: the right edge adds a column, the bottom of a column adds a pane under it.
+   The 1px gaps show as the lines between panes. */
+.panes { display: flex; min-width: 0; min-height: 0; gap: 1px; background: var(--line); }
+.pcol { flex: 1 1 0; display: flex; flex-direction: column; gap: 1px; min-width: 0; min-height: 0; }
+.pcol > .detail, .pcol > .pane-x { flex: 1 1 0; background: var(--bg); }
 .pane-x { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.add-x { flex: none; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: var(--bg-1);
+  color: var(--faint); font-size: 12px; line-height: 1; cursor: pointer; }
+.add-x:hover, .add-x:focus-visible, .add-x.drop-on { background: var(--bg-3); color: var(--hi); outline: none; }
+.add-x.drop-on { box-shadow: inset 0 0 0 1px var(--green); }
+.add-b { height: 12px; }
+.add-r { width: 12px; }
 .px-bar { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 4px 0 10px;
   border-bottom: 1px solid var(--line); background: var(--bg-1); white-space: nowrap; cursor: pointer; }
 .px-bar .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
@@ -352,8 +357,7 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
 .task-foot .tb { height: 26px; }
 
 @media (max-width: 900px) {
-  .panes[data-n] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }   /* narrow: the main pane only */
-  .panes > .pane-x { display: none; }
+  .pcol ~ .pcol, .pcol > .pane-x, .add-x { display: none; }   /* narrow: the main pane only */
   .work { grid-template-columns: minmax(0, 1fr); grid-template-rows: 42vh minmax(0, 1fr); }
   .work.list-off { grid-template-rows: minmax(0, 1fr); }
   .list { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -387,8 +391,9 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
     <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-controls="sessionList" aria-label="Session list width"
       tabindex="0" title="Drag to resize · drag to the left edge to hide · double-click for the default width"></div>
   </aside>
-  <div class="panes" id="panes" data-n="1">
-    <main class="detail" id="detail"><div class="placeholder">reading session logs…</div></main>
+  <div class="panes" id="panes">
+    <div class="pcol"><main class="detail" id="detail"><div class="placeholder">reading session logs…</div></main></div>
+    <button class="add-x add-r" id="addRight" data-add="r" aria-label="Add a chat on the right" title="Add a chat on the right">+</button>
   </div>
 </div>
 
@@ -509,8 +514,11 @@ const S = {
   wrap: ls('wrap', true), follow: true, progScrollAt: 0,
   notify: ls('notify', true), prev: null, unseen: new Set(),   // "done" / "needs you" watch
   taskMode: 'new', taskTerm: null,                             // the task box: a new task, or a prompt queued for a terminal
-  split: ls('split', []),                                      // sessions in the side panes (ids), next to the main pane
+  // side panes, as columns of session ids: [0] = under the main pane, [1..] = more columns (an older flat split becomes a column)
+  cols: ls('cols', null) || (ls('split', []).length ? [[], ls('split', [])] : [[]]),
+  placeNext: null,                                             // where the next task from the task box goes (a "+" strip)
 };
+Object.defineProperty(S, 'split', { get: () => S.cols.flat() });   // every session in a side pane
 const BASE_TITLE = document.title;
 
 // ---------------- data ----------------
@@ -573,10 +581,10 @@ function prepare(d) {
       if (it) { s.attempt = { gid: g.id, n: it.n, of: g.items.length, repoName: g.repoName, repo: g.repo }; break; }
     }
   }
-  S.split = S.split.map(id => {                        // same for a new session in a side pane
+  S.cols = S.cols.map(col => col.map(id => {          // same for a new session in a side pane
     const t = id.startsWith('t:') ? d.termsById[id.slice(2)] : null;
     return t?.sid && known.has(t.sid) ? t.sid : id;
-  });
+  }));
   if (S.active?.startsWith('t:')) {                    // the placeholder hands over once Claude saves the session
     const t = d.termsById[S.active.slice(2)];
     if (t?.sid && known.has(t.sid)) { S.active = t.sid; lsSet('active', t.sid); }
@@ -1147,66 +1155,104 @@ function fitShownTerm() {                 // every terminal on screen (main and 
 // while the list is being dragged, Claude's screen is resized once at the end, not on every pixel
 new ResizeObserver(() => { if (!document.body.classList.contains('resizing')) fitShownTerm(); }).observe($('#panes'));
 
-// ---------------- split screen: side panes next to the main pane ----------------
+// ---------------- split screen: columns of panes next to the main pane ----------------
+// S.cols[0] holds the panes under the main pane; S.cols[1..] are more columns, each a stack of panes. The thin "+"
+// strips (right edge: a new column; bottom of a column: one more pane under it) add a chat exactly there.
 // A session is in one pane at most. Its terminal (xterm) moves between panes; the list's selection stays on the
 // main pane's session, and choosing a session that's in a side pane focuses that pane instead of moving it.
-const SPLIT_MAX = 3;
+const PANES_MAX = 6, COLS_MAX = 3, STACK_MAX = 3;
 const inSplit = id => S.split.includes(id);
-function saveSplit() { lsSet('split', S.split); }
+function saveSplit() { lsSet('cols', S.cols); }
+
+// a pane goes only when its session is gone for good, not while its terminal restarts
+function tidyLayout() {
+  const seen = new Set(), before = JSON.stringify(S.cols);
+  S.cols = S.cols.map(col => col.filter(id => byId(id) && id !== S.active && !seen.has(id) && seen.add(id)));
+  S.cols = [S.cols[0] || [], ...S.cols.slice(1).filter(c => c.length)];
+  if (JSON.stringify(S.cols) !== before) saveSplit();
+}
+
+function paneEl(id) {
+  let el = [...document.querySelectorAll('#panes .pane-x')].find(x => x.dataset.sid === id);
+  if (!el) {
+    el = document.createElement('section');
+    el.className = 'pane-x'; el.dataset.sid = id;
+    el.innerHTML = '<div class="px-bar" title="Click to make this the main pane"></div><div class="px-body"></div>';
+  }
+  return el;
+}
+
+function paintPane(el) {
+  const s = byId(el.dataset.sid), st = state(s), t = termOf(s);
+  const head = `<span class="st st--${st.key}">[${st.word}]</span><span class="t">${esc(s.title)}</span>
+    <span class="dir">${esc(s.attempt ? `attempt ${s.attempt.n}` : baseName(s.cwd))}</span><span class="grow"></span>
+    ${t && canOpenHere(s) ? '<button class="tb tb--go" data-popen title="Its Claude has ended: resume it here">open here</button>' : ''}
+    <button class="tb tb--bare" data-pclose aria-label="Close this pane" title="Close this pane (the session keeps running)">×</button>`;
+  const bar = el.querySelector('.px-bar'), body = el.querySelector('.px-body');
+  if (bar.innerHTML !== head) bar.innerHTML = head;
+  const key = t ? 't:' + t.id : s.running ? 'elsewhere' : 'off';
+  if (el.dataset.key !== key || (t && !body.contains(XT.get(t.id)?.wrap))) {
+    el.dataset.key = key;
+    body.innerHTML = '';
+    if (t) mountTerm(t.id, body);
+    else body.innerHTML = s.running && !s.bg
+      ? `<div class="px-msg">running in a ${extName()} window. close it there, then open it here.</div>`
+      : `<div class="px-msg">${s.bg ? 'background agent' : 'not running'} · <button class="tb tb--go" data-popen>open here</button></div>`;
+  }
+}
 
 function renderSplit() {
   const panes = $('#panes');
   if (!S.data) return;
-  // a pane goes only when its session is gone for good, not while its terminal restarts
-  const before = S.split.join();
-  S.split = S.split.filter((id, i, a) => byId(id) && id !== S.active && a.indexOf(id) === i).slice(0, SPLIT_MAX);
-  if (S.split.join() !== before) saveSplit();
-  for (const el of [...panes.querySelectorAll('.pane-x')]) if (!inSplit(el.dataset.sid)) el.remove();
-  S.split.forEach((id, i) => {
-    let el = [...panes.querySelectorAll('.pane-x')].find(x => x.dataset.sid === id);
-    if (!el) {
-      el = document.createElement('section');
-      el.className = 'pane-x'; el.dataset.sid = id;
-      el.innerHTML = '<div class="px-bar" title="Click to make this the main pane"></div><div class="px-body"></div>';
-      panes.appendChild(el);
-    }
-    el.style.order = i + 1;
-    const s = byId(id), st = state(s), t = termOf(s);
-    const head = `<span class="st st--${st.key}">[${st.word}]</span><span class="t">${esc(s.title)}</span>
-      <span class="dir">${esc(s.attempt ? `attempt ${s.attempt.n}` : baseName(s.cwd))}</span><span class="grow"></span>
-      ${t && canOpenHere(s) ? '<button class="tb tb--go" data-popen title="Its Claude has ended: resume it here">open here</button>' : ''}
-      <button class="tb tb--bare" data-pclose aria-label="Close this pane" title="Close this pane (the session keeps running)">×</button>`;
-    const bar = el.querySelector('.px-bar'), body = el.querySelector('.px-body');
-    if (bar.innerHTML !== head) bar.innerHTML = head;
-    const key = t ? 't:' + t.id : s.running ? 'elsewhere' : 'off';
-    if (el.dataset.key !== key || (t && !body.contains(XT.get(t.id)?.wrap))) {
-      el.dataset.key = key;
-      body.innerHTML = '';
-      if (t) mountTerm(t.id, body);
-      else body.innerHTML = s.running && !s.bg
-        ? `<div class="px-msg">running in a ${extName()} window. close it there, then open it here.</div>`
-        : `<div class="px-msg">${s.bg ? 'background agent' : 'not running'} · <button class="tb tb--go" data-popen>open here</button></div>`;
-    }
+  tidyLayout();
+  const full = 1 + S.split.length >= PANES_MAX;
+  const sig = JSON.stringify(S.cols);
+  let cols = [...panes.querySelectorAll(':scope > .pcol')];
+  while (cols.length < S.cols.length) {
+    const c = document.createElement('div');
+    c.className = 'pcol';
+    panes.insertBefore(c, $('#addRight'));
+    cols.push(c);
+  }
+  S.cols.forEach((ids, i) => {                           // each column: (main pane), its panes, its "+" strip
+    const add = cols[i].querySelector(':scope > .add-b') || Object.assign(document.createElement('button'), {
+      className: 'add-x add-b', textContent: '+', title: 'Add a chat below' });
+    add.dataset.add = 'b'; add.dataset.col = i; add.setAttribute('aria-label', 'Add a chat below');
+    add.hidden = full || ids.length + (i === 0 ? 1 : 0) >= STACK_MAX;
+    const want = (i === 0 ? [$('#detail')] : []).concat(ids.map(paneEl), [add]);
+    want.forEach((node, k) => { if (cols[i].children[k] !== node) cols[i].insertBefore(node, cols[i].children[k] || null); });
+    for (const ch of [...cols[i].children]) if (!want.includes(ch)) ch.remove();
   });
-  const n = String(1 + S.split.length);
-  if (panes.dataset.n !== n) { panes.dataset.n = n; requestAnimationFrame(fitShownTerm); }
+  for (const c of cols.slice(S.cols.length)) c.remove();
+  for (const el of panes.querySelectorAll('.pane-x')) paintPane(el);
+  $('#addRight').hidden = full || S.cols.length >= COLS_MAX;
+  if (panes.dataset.sig !== sig) { panes.dataset.sig = sig; requestAnimationFrame(fitShownTerm); }
   document.querySelectorAll('#list .item').forEach(it => it.classList.toggle('in-split', inSplit(it.dataset.id)));
 }
 
-// right-click → "open beside", or drag a session from the list onto the panes
-async function openBeside(id) {
+// put a session at a place: { col } = at the bottom of that column; col past the last one = a new column
+function placeAt(target, id) {
   const s = byId(id);
   if (!s) return;
   if (id === S.active) return say('that one is already in the main pane');
-  if (inSplit(id)) return focusPane(id);
-  if (S.split.length >= SPLIT_MAX) {
-    const out = S.split.pop();
-    say(`at most ${SPLIT_MAX + 1} panes: "${byId(out)?.title || 'one'}" made room`);
-  }
-  S.split.push(id); saveSplit();
-  renderSplit();
-  if (canOpenHere(s)) return openInPane(id);            // not running anywhere: start it in its pane
+  S.cols = S.cols.map(c => c.filter(x => x !== id));       // already in a pane: it moves
+  if (1 + S.split.length >= PANES_MAX) return say(`at most ${PANES_MAX} panes: close one first`, 'err');
+  if (target.col >= S.cols.length) S.cols.push([id]); else S.cols[target.col].push(id);
+  saveSplit(); renderSplit();
+  if (canOpenHere(s)) return openInPane(id);              // not running anywhere: start it in its pane
   focusPane(id);
+}
+function defaultTarget() {                                // a new column while there's room, else the shortest column
+  if (S.cols.length < COLS_MAX) return { col: S.cols.length };
+  let best = 0, n = Infinity;
+  S.cols.forEach((c, i) => { const k = c.length + (i === 0 ? 1 : 0); if (k < n) { n = k; best = i; } });
+  return { col: best };
+}
+
+// right-click → "open beside", or drag a session from the list onto the panes
+function openBeside(id) {
+  if (inSplit(id)) return focusPane(id);
+  placeAt(defaultTarget(), id);
 }
 
 const canOpenHere = s => !!s && !s.pseudo && !termOf(s)?.alive && (!s.running || !!s.bg) && S.data.termsAvailable;
@@ -1230,11 +1276,50 @@ function focusPane(id) {
   if (document.hasFocus()) markSeen(id);
 }
 
-$('#panes').addEventListener('click', async e => {
+// the "+" strips: a short picker, a new chat right there (in the main session's folder), a new task, or a session
+let addTarget = null;
+const mainFolder = () => { const s = byId(S.active); return s?.attempt?.repo || (s && !s.bgOnly ? s.cwd : '') || ls('taskFolder', ''); };
+function addPicker(btn, e) {
+  addTarget = btn.dataset.add === 'r' ? { col: S.cols.length } : { col: +btn.dataset.col };
+  const onScreen = new Set([S.active, ...S.split]);
+  const open = S.data.sessions.filter(s => !onScreen.has(s.id) && s.running);   // incl. new ones before their first prompt
+  const recent = S.data.sessions.filter(s => !onScreen.has(s.id) && !s.running && !s.pseudo && !s.auto && !s.hidden && s.prompts > 0)
+    .sort((a, b) => b.lastActive - a.lastActive).slice(0, Math.max(0, 8 - open.length));
+  const row = s => `<button role="menuitem" data-pick="${esc(s.id)}" title="${esc(s.cwd)}"><span>${esc(s.title.length > 44 ? s.title.slice(0, 43) + '…' : s.title)}</span>
+    <kbd>${esc(s.running ? state(s).word : when(s.lastActive))}</kbd></button>`;
+  const folder = mainFolder(), m = $('#menu');
+  closeMenu();
+  m.innerHTML = `<button role="menuitem" data-pick="new" ${folder ? '' : 'disabled'} title="${esc(folder)}"><span>new chat</span><kbd>${esc(baseName(folder))}</kbd></button>
+    <button role="menuitem" data-pick="task"><span>new task…</span></button>`
+    + (open.length || recent.length ? '<hr>' + open.concat(recent).map(row).join('') : '');
+  m.classList.add('open');
+  placeMenu(m, null, { x: e.clientX, y: e.clientY });
+}
+$('#menu').addEventListener('click', e => {
+  const b = e.target.closest('[data-pick]');
+  if (!b || !addTarget) return;
+  e.stopPropagation();
+  const target = addTarget, pick = b.dataset.pick;
+  addTarget = null; closeMenu();
+  if (pick === 'task') { S.placeNext = target; return openTask(mainFolder()); }
+  if (pick === 'new') return newChatAt(target);
+  placeAt(target, pick);
+});
+async function newChatAt(target) {
+  try {
+    const r = await api('/api/task', { cwds: [mainFolder()], where: 'app' });
+    await load(true);
+    placeAt(target, 't:' + r.term.id);
+  } catch (e) { say(e.message, 'err'); }
+}
+
+$('#panes').addEventListener('click', e => {
+  const add = e.target.closest('[data-add]');
+  if (add) { e.stopPropagation(); return addPicker(add, e); }   // the page's click handler would close the picker again
   const pane = e.target.closest('.pane-x');
   if (!pane) return;
   const id = pane.dataset.sid;
-  if (e.target.closest('[data-pclose]')) { S.split = S.split.filter(x => x !== id); saveSplit(); return renderSplit(); }
+  if (e.target.closest('[data-pclose]')) { S.cols = S.cols.map(c => c.filter(x => x !== id)); saveSplit(); return renderSplit(); }
   if (e.target.closest('[data-popen]')) return openInPane(id);
   if (e.target.closest('.px-bar')) toMain(id);            // the header: swap this pane with the main one
 });
@@ -1243,11 +1328,11 @@ $('#panes').addEventListener('click', async e => {
 function toMain(id) {
   if (!inSplit(id)) return setActive(id, true);
   const old = S.active;
-  S.split = S.split.map(x => x === id ? old : x).filter(Boolean); saveSplit();
+  S.cols = S.cols.map(c => c.map(x => x === id ? old : x).filter(Boolean)); saveSplit();
   setActive(id, true);
 }
 
-// dragging a session from the list onto the panes opens it beside
+// dragging a session from the list: onto a "+" strip puts it there, anywhere else on the panes opens it beside
 let dragSid = null;
 $('#list').addEventListener('dragstart', e => {
   const it = e.target.closest?.('.item');
@@ -1257,20 +1342,29 @@ $('#list').addEventListener('dragstart', e => {
   e.dataTransfer.setData('application/x-claude-session', dragSid);
   e.dataTransfer.effectAllowed = 'copy';
 });
-const endDrag = () => { dragSid = null; $('#panes').classList.remove('drop-on'); };
+const endDrag = () => {
+  dragSid = null;
+  $('#panes').classList.remove('drop-on');
+  document.querySelectorAll('.add-x.drop-on').forEach(x => x.classList.remove('drop-on'));
+};
 $('#list').addEventListener('dragend', endDrag);
 $('#panes').addEventListener('dragover', e => {
   if (!e.dataTransfer.types.includes('application/x-claude-session')) return;   // files go to the terminal instead
   e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
-  $('#panes').classList.add('drop-on');
+  const strip = e.target.closest?.('[data-add]');
+  document.querySelectorAll('.add-x.drop-on').forEach(x => { if (x !== strip) x.classList.remove('drop-on'); });
+  strip?.classList.add('drop-on');
+  $('#panes').classList.toggle('drop-on', !strip);
 });
-$('#panes').addEventListener('dragleave', e => { if (!$('#panes').contains(e.relatedTarget)) $('#panes').classList.remove('drop-on'); });
+$('#panes').addEventListener('dragleave', e => { if (!$('#panes').contains(e.relatedTarget)) endDrag(); });
 $('#panes').addEventListener('drop', e => {
   const id = e.dataTransfer.getData('application/x-claude-session');
+  const strip = e.target.closest?.('[data-add]');
   endDrag();
   if (!id) return;
   e.preventDefault(); e.stopPropagation();
-  openBeside(id);
+  if (strip) placeAt(strip.dataset.add === 'r' ? { col: S.cols.length } : { col: +strip.dataset.col }, id);
+  else openBeside(id);
 }, true);
 
 function paintLog(savedScroll) {
@@ -2028,6 +2122,7 @@ setListOff(ls('listOff', false));
 
 // ---------------- new task / queue a prompt ----------------
 const taskDlg = $('#task');
+taskDlg.addEventListener('close', () => { S.placeNext = null; });   // a "+" strip's spot is for that one task only
 const MODE_LABELS = { plan: 'plan first', manual: 'ask every time', acceptEdits: 'accept edits', auto: 'auto' };
 
 function taskFolders() {   // folders you've worked in, most recent first
@@ -2156,6 +2251,7 @@ async function startTask(where) {
   const extra = { cap: +$('#taskCap').value || 0, remote: $('#taskRemote').checked };
   const attempts = +$('#taskAttempts').value || 1;
   const when = $('#taskWhen').value ? { days: $('#taskWhen').value, at: $('#taskAt').value } : null;
+  const place = S.placeNext;                          // opened from a "+" strip: the new session goes there
   if (!cwd) return say('pick a folder first', 'err');
   lsSet('taskOpts', opts); lsSet('taskFolder', cwd);
   if (S.taskMode === 'chain') {
@@ -2200,6 +2296,7 @@ async function startTask(where) {
     say(`${what} (${baseName(cwd)})`);
     S.focusTerm = r.term.id;
     await load(true);
+    if (place) return placeAt(place, 't:' + r.term.id);
     setActive('t:' + r.term.id, true);
   } catch (e) { say(e.message, 'err'); }
 }
