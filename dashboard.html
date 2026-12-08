@@ -378,6 +378,13 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
 .task .prompt { width: 100%; height: auto; min-height: 140px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .starters { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; align-items: baseline; }
+#projText { width: 100%; height: auto; min-height: 120px; padding: 6px 8px; resize: vertical; line-height: 1.45; }
+.proj-pick { display: grid; gap: 4px; }
+.proj-pick .tb { justify-content: flex-start; text-align: left; }
+.proj-pick .tb.is-on { color: var(--green); border-color: var(--green-2); }
+.proj-new { display: flex; gap: 6px; }
+.proj-new .in { flex: 1; min-width: 0; }
+.item .sub .proj { color: var(--text); }
 .chip { display: inline-flex; align-items: center; height: 22px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg); }
 .chip button { height: 100%; padding: 0 8px; border: 0; background: none; color: var(--text); cursor: pointer; }
 .chip button:hover { color: var(--hi); }
@@ -528,6 +535,14 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
   </div>
 </dialog>
 
+<!-- projects: a name and instructions for a group of chats (edit), or which project a chat is in (pick) -->
+<dialog id="proj" aria-labelledby="projTitle">
+  <div class="dlg-h"><span id="projTitle">project</span><span class="dlg-msg" id="projMsg" role="status"></span>
+    <form method="dialog"><button class="tb tb--bare" aria-label="Close" title="Esc">close</button></form></div>
+  <div class="dlg-b" id="projBody"></div>
+  <div class="dlg-foot task-foot" id="projFoot"></div>
+</dialog>
+
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-unicode11@0.8.0/lib/addon-unicode11.js"></script>
@@ -583,7 +598,7 @@ function load(force) {
     try {
       const d = await api('/api/sessions');
       reloadIfStale(d);
-      const sig = JSON.stringify([d.sessions, d.settings, d.autostart, d.startMenu, d.terms, d.prompts, d.attempts]);
+      const sig = JSON.stringify([d.sessions, d.settings, d.autostart, d.startMenu, d.terms, d.prompts, d.attempts, d.projects]);
       const wasOffline = S.offline;
       S.offline = false;
       if (force || wasOffline || sig !== S.sig) { prepare(d); watchSessions(d); S.data = d; S.sig = sig; render(); }
@@ -605,7 +620,7 @@ function prepare(d) {
       id: 't:' + t.id, pseudo: true, term: t.id, title: 'new session', titleSource: 'custom', cwd: t.cwd, cwdExists: true,
       prompts: 0, created: new Date(t.started).toISOString(), lastActive: t.started, size: 0, entrypoint: 'cli', branch: null,
       running: t.alive ? { status: t.status === 'busy' ? 'busy' : 'idle', pid: t.pid } : null, closedAt: null,
-      pinned: false, hidden: false, auto: false, firstPrompt: null, lastPrompt: null, aiTitle: null,
+      pinned: false, hidden: false, auto: false, firstPrompt: null, lastPrompt: null, aiTitle: null, project: t.project,
     });
   }
   // background agents (claude --bg): on their session when it's in the list, otherwise an entry of their own
@@ -736,7 +751,11 @@ const onTop = s => !!s.running || (!!s.closedAt && !s.hidden);
 const eligible = s => S.showAll || s.running || s.pinned || s.closedAt || s.term || (!s.auto && s.prompts > 0);
 const termOf = s => s && s.term ? S.data.termsById[s.term] : null;
 const extName = () => (S.data?.settings?.terminal || '').startsWith('wt') ? 'terminal' : 'cmd';
-const inScope = s => S.scope === 'all' || fkey(s) === S.scope;
+// the list shows all chats, one folder, or one project ('p:<id>')
+const scopeProject = () => S.scope.startsWith('p:') ? S.scope.slice(2) : undefined;
+const projById = id => (S.data?.projects || []).find(p => p.id === id);
+const folderScoped = () => S.scope !== 'all' && !scopeProject();   // rows leave out the folder name
+const inScope = s => S.scope === 'all' || (scopeProject() ? s.project === scopeProject() : fkey(s) === S.scope);
 function matchesQ(s) {
   const terms = S.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return true;
@@ -820,7 +839,7 @@ function render() {
   $('#offline').hidden = !S.offline;
   if (!S.data) return;
   const fl = folders();
-  if (S.scope !== 'all' && !fl.some(f => f.key === S.scope)) { S.scope = 'all'; lsSet('scope', 'all'); }
+  if (scopeProject() ? !projById(scopeProject()) : S.scope !== 'all' && !fl.some(f => f.key === S.scope)) { S.scope = 'all'; lsSet('scope', 'all'); }
   renderDir(fl);
   renderList();
   renderDetail();
@@ -830,15 +849,26 @@ function render() {
   refreshChanges();
 }
 
+function projectChats(pid) {   // newest first; new chats without a session id yet included
+  return S.data.sessions.filter(s => s.project === pid && !s.attempt).sort((a, b) => b.lastActive - a.lastActive);
+}
 function renderDir(fl) {
-  const opts = '<option value="all">all folders</option>' +
-    fl.map(f => `<option value="${esc(f.key)}">${esc(f.name)} (${f.count})</option>`).join('');
+  const ps = S.data.projects || [];
+  const fopts = fl.map(f => `<option value="${esc(f.key)}">${esc(f.name)} (${f.count})</option>`).join('');
+  const opts = '<option value="all">all folders</option>' + (ps.length
+    ? `<optgroup label="projects">${ps.map(p => `<option value="p:${p.id}">${esc(p.name)} (${projectChats(p.id).length})</option>`).join('')}</optgroup><optgroup label="folders">${fopts}</optgroup>`
+    : fopts) + '<option value="new-project">+ new project…</option>';
   if (opts !== S.dirSig) { $('#dir').innerHTML = opts; S.dirSig = opts; }   // don't close an open dropdown needlessly
   $('#dir').value = S.scope;
-  const folder = fl.find(f => f.key === S.scope);
+  const folder = fl.find(f => f.key === S.scope), proj = projById(scopeProject());
   const bar = $('#scopebar');
-  bar.hidden = !folder;
-  if (folder) {
+  bar.hidden = !folder && !proj;
+  if (proj) {
+    const latest = projectChats(proj.id).find(s => s.cwdExists);
+    bar.innerHTML = `<span class="path" title="${esc(proj.instructions || '')}">project · ${esc(proj.name)}</span>
+      <button class="tb tb--bare" data-act="task" data-id="${latest?.id || ''}" title="The new chat joins this project">+ new task</button>
+      <button class="tb tb--bare" data-act="edit-project" data-id="${proj.id}">edit project</button>`;
+  } else if (folder) {
     const ok = folder.latest?.cwdExists, id = folder.latest?.id || '';
     bar.innerHTML = `<span class="path" title="${esc(folder.path)}">${esc(shortPath(folder.path))}</span>
       <button class="tb tb--bare" data-act="task" data-id="${id}" ${ok ? '' : 'disabled'}>+ new task</button>
@@ -867,7 +897,7 @@ function renderList() {
     el.removeAttribute('aria-activedescendant');
     return;
   }
-  const scoped = S.scope !== 'all';
+  const scoped = folderScoped();
   el.innerHTML = gs.map(g => `
     <div class="grp ${g.key === 'closed' ? 'grp--closed' : ''} ${g.gid ? 'grp--att' : ''}" ${g.title ? `title="${esc(g.title)}"` : ''}><span class="lbl">${esc(g.label)}</span>
       ${g.key === 'closed' ? `<span class="grow"></span><button class="tb tb--bare tb--go" data-act="reopen-all">reopen${g.items.length > 1 ? ' all' : ''}</button><button class="tb tb--bare" data-act="dismiss-all">dismiss</button>` : ''}
@@ -890,7 +920,9 @@ function itemHTML(s, scoped) {
   const st = state(s), active = s.id === S.active, marked = S.marked.has(s.id);
   const term = termOf(s), act = s.bgOnly ? null : activityText(s), queued = term?.alive ? (term.queue || []).length : 0;
   const hit = ftHit(s), chained = (S.data.chains || []).filter(c => c.after === s.id).length;
+  const proj = s.project && s.project !== scopeProject() ? projById(s.project) : null;
   const sub = [s.attempt ? `attempt ${s.attempt.n}` : scoped ? null : esc(baseName(s.cwd)),
+    proj ? `<span class="proj" title="project">${esc(proj.name)}</span>` : null,
     s.bg ? `background${s.bg.state ? ' · ' + esc(s.bg.state) : ''}` : null,
     act ? `<span class="act ${s.running?.waitingFor ? 'needs' : ''}">${esc(act)}</span>` : term?.alive ? 'in app' : null,
     queued ? `${queued} queued` : null, chained ? `then ${chained} more` : null,
@@ -1361,7 +1393,7 @@ $('#menu').addEventListener('click', e => {
 });
 async function newChatAt(target) {
   try {
-    const r = await api('/api/task', { cwds: [mainFolder()], where: 'app' });
+    const r = await api('/api/task', { cwds: [mainFolder()], where: 'app', project: scopeProject() });
     await load(true);
     placeAt(target, 't:' + r.term.id);
   } catch (e) { say(e.message, 'err'); }
@@ -2041,6 +2073,7 @@ function openMenu(id, anchor, at) {   // at: {x, y} for a right-click menu
     ${term && !term.alive ? '<button role="menuitem" data-mact="term-close"><span>dismiss ended terminal</span></button>' : ''}
     <hr>
     <button role="menuitem" data-mact="info" title="Folder, dates, session id, resume command, first prompt"><span>${S.info && id === S.active ? 'hide details' : 'details'}</span><kbd>i</kbd></button>
+    ${s.bg ? '' : `<button role="menuitem" data-mact="project" title="Chats in a project know about each other and can message the running ones"><span>${many ? `project for ${S.marked.size} marked…` : 'project…'}</span>${s.project && projById(s.project) ? `<kbd>${esc(projById(s.project).name)}</kbd>` : ''}</button>`}
     ${s.pseudo ? '' : `
     <button role="menuitem" data-mact="rename"><span>rename</span><kbd>f2</kbd></button>
     ${s.renamed ? `<button role="menuitem" data-mact="reset-name" title="${esc(s.claudeTitle || '')}"><span>back to claude's title</span></button>` : ''}
@@ -2164,7 +2197,7 @@ function refreshRow(id) {
   const row = document.getElementById('it-' + id), s = byId(id);
   if (!row || !s) return renderList();
   const tmp = document.createElement('div');
-  tmp.innerHTML = itemHTML(s, S.scope !== 'all');
+  tmp.innerHTML = itemHTML(s, folderScoped());
   row.replaceWith(tmp.firstElementChild);
 }
 $('#list').addEventListener('keydown', e => {
@@ -2217,6 +2250,7 @@ function act(name, id, el) {
     case 'mark': return toggleMark(id);
     case 'info': { const other = id && id !== S.active; if (other) toMain(id); return setInfo(other || !S.info); }
     case 'rename': return startRename(id);
+    case 'project': return openProjectPick(S.marked.has(id) && S.marked.size > 1 ? [...S.marked] : [id]);
     case 'end': return endSession(id);
     case 'delete': return deleteSessions(S.marked.has(id) && S.marked.size > 1 ? [...S.marked] : [id]);
     case 'reset-name': return s && post('/api/rename', { id, name: '' }, "back to claude's title");
@@ -2252,6 +2286,7 @@ document.addEventListener('click', e => {
     if (name === 'discard-attempts') return discardAttempts(a.dataset.key);
     if (name === 'settings') return openSettings();
     if (name === 'setup') return openSetup();
+    if (name === 'edit-project') return openProject(a.dataset.id);
     if (name === 'unqueue') return unqueue(termOf(byId(id))?.id, a.dataset.q);
     if (name === 'unchain') return post('/api/chain', { remove: a.dataset.q }, 'the next task is cancelled');
     if (name === 'unschedule') return post('/api/schedule', { remove: a.dataset.q }, 'schedule removed').then(() => load(true)).then(renderSchedules);
@@ -2301,7 +2336,10 @@ $('#list').addEventListener('contextmenu', e => {
   openMenu(item.dataset.id, null, { x: e.clientX, y: e.clientY });
 });
 
-$('#dir').addEventListener('change', e => { S.scope = e.target.value; lsSet('scope', S.scope); S.showHidden = false; render(); });
+$('#dir').addEventListener('change', e => {
+  if (e.target.value === 'new-project') { e.target.value = S.scope; return openProject(null); }
+  S.scope = e.target.value; lsSet('scope', S.scope); S.showHidden = false; render();
+});
 $('#q').addEventListener('input', e => { S.q = e.target.value; render(); fullText(); });
 
 function move(delta) {                          // sessions shown in side panes are stepped over
@@ -2487,7 +2525,8 @@ function openTask(folder, preset = {}) {   // preset: { prompt, mode } e.g. a re
   $('#taskQueue').hidden = $('#taskReplyRow').hidden = true;
   $('#addFolder').hidden = $('#taskWhen').hidden = false;
   document.querySelectorAll('#taskFolderList [data-folder]:not(#taskFolder)').forEach(i => i.remove());
-  const scoped = S.scope !== 'all' ? folders().find(f => f.key === S.scope)?.path : null;
+  const scoped = scopeProject() ? projectChats(scopeProject()).find(s => s.cwdExists)?.cwd
+    : S.scope !== 'all' ? folders().find(f => f.key === S.scope)?.path : null;
   const act = byId(S.active);                          // an attempt's copy stands for its repo
   $('#taskFolder').value = folder || scoped || act?.attempt?.repo || act?.cwd || ls('taskFolder', '');
   $('#taskFolders').innerHTML = taskFolders().map(p => `<option value="${esc(p)}"></option>`).join('');
@@ -2561,7 +2600,7 @@ async function startTask(where) {
   if (attempts > 1) say(`making ${attempts} copies of the repo…`);
   if (where === 'background' && !when) say('starting in the background…');
   try {
-    const r = await api('/api/task', { cwds, prompt, where, attempts, when, ...opts, ...extra });
+    const r = await api('/api/task', { cwds, prompt, where, attempts, when, ...opts, ...extra, project: scopeProject() });
     lsSet('taskDraft', '');
     taskDlg.close();
     const errs = r.errors?.length ? ' · ' + r.errors.join(' · ') : '';
@@ -2832,6 +2871,80 @@ setupDlg.addEventListener('click', async e => {
   if (b.dataset.starter && await setupApi({ kind: 'agent-starter', scope: $('#starterScope').value, name: b.dataset.starter }, `added the ${b.dataset.starter} agent`)) loadSetup();
 });
 $('#setupFolder').addEventListener('change', loadSetup);
+
+// ---------------- projects: groups of chats that know about each other ----------------
+const projDlg = $('#proj');
+let projFor = null;                     // edit: { id } (null id = a new project); pick: { ids } (the chats to place)
+function openProject(id) {
+  closeMenu();
+  const p = id ? projById(id) : null, marked = [...S.marked];
+  projFor = { id: p?.id || null, ids: p ? [] : marked };
+  $('#projTitle').textContent = p ? 'project' : marked.length ? `new project with ${marked.length} marked chats` : 'new project';
+  $('#projMsg').textContent = '';
+  $('#projBody').innerHTML = `<div class="row"><label class="k" for="projName">name</label>
+      <input class="in" id="projName" maxlength="60" spellcheck="false" autocomplete="off" value="${esc(p?.name || '')}"></div>
+    <textarea class="in" id="projText" spellcheck="false" maxlength="20000"
+      placeholder="instructions every chat in it gets (optional): what the project is, how its chats work together">${esc(p?.instructions || '')}</textarea>
+    ${p ? '' : '<div class="dim">Each chat in a project knows the others: their folders and conversations, and the running ones can message each other. Add chats with right-click → project…</div>'}`;
+  $('#projFoot').innerHTML = (p ? `<button class="tb tb--bare" type="button" data-pdel title="The chats stay; only the project goes">delete project</button>` : '')
+    + `<span class="grow"></span><button class="tb tb--go" type="button" data-psave>${p ? 'save' : 'create'}</button>`;
+  $('#projFoot').hidden = false;
+  projDlg.showModal();
+  $('#projName').focus();
+}
+function openProjectPick(ids) {
+  const ps = S.data.projects || [], cur = ids.length === 1 ? byId(ids[0])?.project : null;
+  projFor = { ids };
+  $('#projTitle').textContent = ids.length > 1 ? `project for ${ids.length} chats` : 'project';
+  $('#projMsg').textContent = '';
+  $('#projBody').innerHTML = (ps.length ? `<div class="proj-pick">${ps.map(p => `<button class="tb ${p.id === cur ? 'is-on' : ''}" type="button" data-pset="${p.id}"
+      aria-pressed="${p.id === cur}">${esc(p.name)}</button>`).join('')}</div>` : '')
+    + `<div class="proj-new"><input class="in" id="projName" maxlength="60" spellcheck="false" autocomplete="off" placeholder="new project"
+        aria-label="New project name"><button class="tb" type="button" data-psave>create</button></div>`;
+  $('#projFoot').innerHTML = ids.some(i => byId(i)?.project) ? '<span class="grow"></span><button class="tb tb--bare" type="button" data-pset="">leave project</button>' : '';
+  $('#projFoot').hidden = !$('#projFoot').innerHTML;
+  projDlg.showModal();
+  (projDlg.querySelector('[data-pset].is-on') || projDlg.querySelector('[data-pset]') || $('#projName')).focus();
+}
+async function projApi(body, msg) {
+  try {
+    const r = await api('/api/project', body);
+    projDlg.close();
+    say(msg);
+    await load(true);
+    return r;
+  } catch (e) { $('#projMsg').textContent = e.message; $('#projMsg').className = 'dlg-msg err'; }
+}
+async function saveProject() {
+  const name = $('#projName').value.trim();
+  if (!name) { $('#projMsg').textContent = 'give it a name'; $('#projMsg').className = 'dlg-msg err'; return $('#projName').focus(); }
+  if (projFor.id) return projApi({ action: 'update', id: projFor.id, name, instructions: $('#projText').value }, 'project saved');
+  const form = !!$('#projText');                       // made from the dropdown (not from a chat's menu): show it
+  const r = await projApi({ action: 'create', name, instructions: $('#projText')?.value || '', ids: projFor.ids },
+    projFor.ids.length ? `made "${name}" with ${projFor.ids.length === 1 ? 'this chat' : projFor.ids.length + ' chats'}` : `made "${name}". add chats with right-click → project…`);
+  if (r?.project) {
+    S.marked.clear();
+    if (form) { S.scope = 'p:' + r.project; lsSet('scope', S.scope); }
+    render();
+  }
+}
+projDlg.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.psave != null) return saveProject();
+  if (b.dataset.pset != null) {
+    const p = projById(b.dataset.pset), n = projFor.ids.length;
+    return projApi({ action: 'set', ids: projFor.ids, project: p ? p.id : null },
+      p ? `${n > 1 ? n + ' chats' : 'the chat'} moved to "${p.name}"` : `${n > 1 ? n + ' chats' : 'the chat'} left the project`).then(() => S.marked.clear());
+  }
+  if (b.dataset.pdel != null) {
+    if (!b.classList.contains('armed')) { b.classList.add('armed', 'tb--warn'); b.textContent = 'delete project? click again'; return; }
+    return projApi({ action: 'delete', id: projFor.id }, 'project deleted. its chats are still in the list');
+  }
+});
+projDlg.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.target.id === 'projName' || e.ctrlKey)) { e.preventDefault(); saveProject(); }
+});
 $('#notifyBox').addEventListener('change', async e => {     // kept in this browser; Edge holds the permission
   const box = e.target;
   if (box.checked && 'Notification' in window && Notification.permission !== 'granted') {

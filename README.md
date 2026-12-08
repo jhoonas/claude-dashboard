@@ -92,6 +92,22 @@ This works by giving the shortcut the taskbar ID Edge uses for the dashboard win
   - Edits made by shell commands (scripts, `git checkout`, …) aren't tracked.
   - **review…** opens the new-task box with a ready prompt (the file list and the diff) for another Claude to review the changes, set to **plan first** so it only reads. Also in the right-click menu: **show its changes**, **review its changes…**.
 
+## Projects
+
+A project is a named group of chats, from any folders, that know about each other.
+
+- **Make one:** folder picker → **+ new project…**. Give it a name and, if you like, instructions every chat in it gets (what the project is, how its chats work together).
+- **Add chats:** right-click a chat → **project…** and pick one (or make a new one there). Mark several first (Ctrl+click) to move them together. A chat is in one project at most; **leave project** takes it out.
+- **Work in it:** pick the project in the folder picker. The list shows its chats, and **+ new task** (or `n`, or a "+" strip) starts new chats in it. A fork of a project chat joins the same project, and so does the session `/clear` starts.
+- **What each chat knows:** on its next prompt, Claude gets a short note: the other chats in the project (title, folder, running or closed), where to read each one's conversation, the project instructions, and the **message name** of each running chat. It gets the note again only when something in it changes, and after `/compact` or `/clear`.
+- **Talking between chats:** a chat can ask or tell a running chat something with Claude Code's own `SendMessage` (say "ask the docs chat whether…"). The other chat gets the message and can answer the same way. A closed chat can't get messages; Claude reads its conversation instead.
+- **How it works:**
+  - Each project chat's conversation is kept as readable text in `data\projects\<project>\`.
+  - The note comes from a hook, `project_hook.py`, that the dashboard passes to the chats it starts (`claude --settings data\hooks.json`). Your own `settings.json` isn't changed.
+  - Chats you start yourself in cmd, outside the dashboard, don't get the note. Neither do chats started before the dashboard was updated, until they're reopened (a dashboard restart does that).
+  - `SendMessage` itself isn't limited to the project: Claude Code lets any local chat message any other.
+  - Reading another chat's conversation is a file read outside the chat's own folder. In manual permission mode Claude asks you first.
+
 ## Actions
 
 - **Double-click** a session (or press `Enter`) to open it. It opens a new terminal in the right folder and runs `claude --resume <id>`.
