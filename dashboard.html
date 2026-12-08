@@ -706,7 +706,7 @@ function tellUser(s, kind) {
 }
 function markSeen(id) {
   if (!S.unseen.delete(id)) return;
-  document.getElementById('it-' + id)?.classList.remove('unseen');
+  document.querySelectorAll(`#list .item[data-id="${CSS.escape(id)}"]`).forEach(r => r.classList.remove('unseen'));
   showUnseen();
 }
 function showUnseen() {
@@ -829,8 +829,10 @@ function groups() {
     const running = all.filter(s => s.running).sort((a, b) => busyFirst(a) - busyFirst(b) || b.lastActive - a.lastActive);
     const closed = all.filter(s => !s.running && s.closedAt && !s.hidden).sort((a, b) => b.closedAt - a.closedAt);
     if (running.length) out.push({ key: 'running', label: 'open', items: running });
+    // all of a project's chats; the open ones also stay under "open"
     const pgs = projects.map(p => ({ key: 'proj:' + p.id, label: p.name, project: p.id, fold: true, title: p.instructions || '',
-      items: all.filter(s => s.project === p.id && !onTop(s) && eligible(s) && !s.hidden).sort((a, b) => b.lastActive - a.lastActive) }))
+      items: all.filter(s => s.project === p.id && (s.running || (eligible(s) && !s.hidden)))
+        .sort((a, b) => !!b.running - !!a.running || b.lastActive - a.lastActive) }))
       .filter(g => g.items.length || (!S.q && S.scope === 'all'));          // searching or one folder: only the projects with hits
     if (pgs.length) out.push({ key: 'projects', label: 'projects', items: [], section: true }, ...pgs);
     if (closed.length) out.push({ key: 'closed', label: 'closed', items: closed });
@@ -906,7 +908,7 @@ function renderList() {
   if (S.editing && $('#list .rename')) return;   // don't wipe a name being typed; the list catches up when it's saved
   if (dragSid) return;                           // nor the row being dragged onto the panes
   const gs = groups();
-  S.order = gs.flatMap(g => isOpen(g) ? g.items.map(s => s.id) : []);   // the rows on screen, for ↑↓
+  S.order = [...new Set(gs.flatMap(g => isOpen(g) ? g.items.map(s => s.id) : []))];   // the rows on screen, for ↑↓
   if (!gs.some(g => g.items.some(s => s.id === S.active))) {   // the main session left the list (search, folder, ended)
     S.active = S.order.find(id => !inSplit(id)) || null; lsSet('active', S.active); S.follow = true;   // not a side-pane one
   }
@@ -917,23 +919,24 @@ function renderList() {
     el.removeAttribute('aria-activedescendant');
     return;
   }
-  const scoped = folderScoped();
+  const scoped = folderScoped(), shown = new Set();
+  const row = (s, under) => { const copy = shown.has(s.id); shown.add(s.id); return itemHTML(s, scoped, under, copy); };   // a 2nd row: a copy
   el.innerHTML = gs.map(g => g.section
     ? `<div class="grp grp--sec"><span class="lbl">${esc(g.label)}</span><span class="grow"></span>
         <button class="tb tb--bare" data-act="new-project" title="New project">+</button></div>`
     : g.project
     ? `<div class="prow" data-fold="${esc(g.key)}" data-proj="${g.project}" role="button" aria-expanded="${isOpen(g)}"
         title="${esc(g.title || 'right-click to edit')}"><span class="caret">›</span><span class="pname">${esc(g.label)}</span><span class="n">${g.items.length}</span></div>
-      ${isOpen(g) ? g.items.map(s => itemHTML(s, scoped, true)).join('') : ''}`
+      ${isOpen(g) ? g.items.map(s => row(s, true)).join('') : ''}`
     : g.fold
     ? `<div class="grp grp--fold" data-fold="${esc(g.key)}" role="button" aria-expanded="${isOpen(g)}"><span class="caret">›</span>
         <span class="lbl">${esc(g.label)}</span><span class="n">${g.items.length}</span></div>
-      ${isOpen(g) ? g.items.map(s => itemHTML(s, scoped)).join('') : ''}`
+      ${isOpen(g) ? g.items.map(s => row(s, false)).join('') : ''}`
     : `<div class="grp ${g.key === 'closed' ? 'grp--closed' : ''} ${g.gid ? 'grp--att' : ''}" ${g.title ? `title="${esc(g.title)}"` : ''}><span class="lbl">${esc(g.label)}</span>
       ${g.key === 'closed' ? `<span class="grow"></span><button class="tb tb--bare tb--go" data-act="reopen-all">reopen${g.items.length > 1 ? ' all' : ''}</button><button class="tb tb--bare" data-act="dismiss-all">dismiss</button>` : ''}
       ${g.gid ? `<span class="grow"></span>${armedBtn('discard-attempts', g.gid, 'discard all', 'discard all? click again',
         'Ends these Claudes and removes their copies of the repo and their branches. Your folder is not touched')}` : ''}</div>
-    ${g.items.map(s => itemHTML(s, scoped)).join('')}`).join('');
+    ${g.items.map(s => row(s, false)).join('')}`).join('');
   el.setAttribute('aria-activedescendant', 'it-' + S.active);
 }
 // date and project groups start folded; the ones you open stay open. While searching, all are open.
@@ -953,7 +956,9 @@ function activityText(s) {
   return (r.status === 'busy' ? a?.doing : a?.reply) || null;
 }
 
-function itemHTML(s, scoped, underProject = false) {   // underProject: listed under its project, which needn't be named again
+// underProject: listed under its project, which needn't be named again. copy: the chat's second row (an open chat is
+// under "open" and under its project): no element id, and a rename is typed in the first row only
+function itemHTML(s, scoped, underProject = false, copy = false) {
   const st = state(s), active = s.id === S.active, marked = S.marked.has(s.id);
   const term = termOf(s), act = s.bgOnly ? null : activityText(s), queued = term?.alive ? (term.queue || []).length : 0;
   const hit = ftHit(s), chained = (S.data.chains || []).filter(c => c.after === s.id).length;
@@ -969,11 +974,11 @@ function itemHTML(s, scoped, underProject = false) {   // underProject: listed u
   const right = s.running ? `<span class="age st--${st.key}">${st.word}</span>`
     : `<span class="age" title="${esc(stamp(closedShown ? s.closedAt : s.lastActive))}">${esc(closedShown ? ago(s.closedAt) : when(s.lastActive))}</span>`;
   const lead = marked ? '<span class="tick" aria-label="marked">✓</span>' : st.key === 'off' ? '' : `<span class="sq sq--${st.key}" title="${st.word}"></span>`;
-  const name = S.editing === s.id
+  const name = S.editing === s.id && !copy
     ? `<input class="rename" value="${esc(s.title)}" maxlength="120" spellcheck="false" autocomplete="off" aria-label="New name for this session"
          placeholder="${esc(s.renamed && s.claudeTitle ? s.claudeTitle : 'empty = claude\'s own title')}" title="Enter to save · Esc to cancel · empty to go back to Claude's title">`
     : `<span class="name ${s.titleSource === 'prompt' ? 'from-prompt' : ''}" title="${esc(s.title)}">${esc(s.title)}</span>${right}`;
-  return `<div class="item ${active ? 'is-active' : ''} ${S.unseen.has(s.id) ? 'unseen' : ''} ${inSplit(s.id) ? 'in-split' : ''}" id="it-${s.id}" data-id="${s.id}" ${underProject ? 'data-under' : ''}
+  return `<div class="item ${active ? 'is-active' : ''} ${S.unseen.has(s.id) ? 'unseen' : ''} ${inSplit(s.id) ? 'in-split' : ''}" ${copy ? '' : `id="it-${s.id}"`} data-id="${s.id}" ${underProject ? 'data-under' : ''}
     role="option" aria-selected="${active}" draggable="true">
     <span class="lead">${lead}</span>
     ${name}
@@ -1977,6 +1982,7 @@ function setActive(id, scroll) {
   S.follow = true; S.paneView = 'term';
   if (document.hasFocus()) markSeen(id);
   document.querySelectorAll('.item.is-active').forEach(el => { el.classList.remove('is-active'); el.setAttribute('aria-selected', 'false'); });
+  document.querySelectorAll(`#list .item[data-id="${CSS.escape(id)}"]:not([id])`).forEach(c => c.classList.add('is-active'));   // its copy
   const el = document.getElementById('it-' + id);
   if (el) {
     el.classList.add('is-active'); el.setAttribute('aria-selected', 'true');
