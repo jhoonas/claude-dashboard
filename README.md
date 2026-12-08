@@ -83,6 +83,10 @@ This works by giving the shortcut the taskbar ID Edge uses for the dashboard win
   - The worktrees folder is added to the repo's local `.git/info/exclude` (never committed), so `git status` stays clean.
 - **When it's done, start…** (right-click a session): a new task that starts by itself when that session is ready (or ended), e.g. "review what it changed". **add its last reply to the prompt** passes the result along. It shows above the session with **×** to cancel it. Works for sessions in windows too.
 - **Fork** (right-click → **fork: try another way**): a copy of the conversation that goes its own way; the original stays as it was.
+- **Activity:** the **activity** tab shows what a session's Claude and its helpers are doing, live, for **this turn**, the **last hour** or the **whole session**:
+  - A **flow map**: what was read, searched or fetched (left) flows into Claude and its subagents and workflow agents (middle), and out to edited files (right); commands and MCP servers go both ways (⇄). Lines are thicker for more calls and move while a call runs. Click a file, command or agent to light up its calls below.
+  - A **timeline**: one lane for Claude, one per helper, one for background commands (from start until they finished, failed or were stopped). Parallel calls stack; idle stretches are folded into a small gap so busy parts stay readable. Thin grey lines are Claude thinking. Click a call for its details (command, file, time, error).
+  - It reads Claude's own transcripts, so it shows Claude's tool calls; what a shell command does to files itself isn't visible.
 - **Changes:** the **changes** tab (next to terminal | log) lists every file the session changed, with a diff against how the file was before the session first touched it. This uses the copies Claude keeps itself, so it works with or without git and for finished sessions too.
   - Files in the session's folder come first; Claude's notes and scratch files are under **outside this folder**.
   - Edits made by shell commands (scripts, `git checkout`, …) aren't tracked.

@@ -1696,6 +1696,305 @@ def usage_summary(days: int = 7) -> dict:
 
 
 # --------------------------------------------------------------------------
+# Activity: every tool call of a session's Claude and its helpers (subagents, workflow agents, background
+# commands), with start and end times, for the activity tab's flow map and timeline. Transcripts are read
+# incrementally (only new lines), one state per file.
+# --------------------------------------------------------------------------
+
+TOOLUSE_ID_RE = re.compile(rb'<tool-use-id>([A-Za-z0-9_\-]+)</tool-use-id>')
+TASK_STATUS_RE = re.compile(rb'<status>([a-z_]+)</status>')
+_act_files: dict[str, dict] = {}
+_act_lock = threading.Lock()
+ACT_MAX_CALLS = 500                                    # per view; the newest ones
+
+
+def _iso_ms(ts) -> int | None:
+    try:
+        from datetime import datetime
+        s = ts.decode() if isinstance(ts, bytes) else str(ts)
+        return int(datetime.fromisoformat(s.replace('Z', '+00:00')).timestamp() * 1000)
+    except Exception:
+        return None
+
+
+def call_kind(name: str, inp: dict) -> tuple[str, str, str]:
+    """(kind, label, target) of a tool call. kinds: read, search, edit, shell, web, agent, mcp, skill, ask, plan, wait, other."""
+    g = lambda *keys: next((inp[k] for k in keys if isinstance(inp.get(k), str) and inp[k].strip()), '')
+    if name == 'Read':
+        return 'read', _base(g('file_path')), g('file_path')
+    if name in ('Grep', 'Glob'):
+        return 'search', _first_line(g('pattern'), 80), g('path')
+    if name in ('Edit', 'Write', 'MultiEdit', 'NotebookEdit'):
+        p = g('file_path', 'notebook_path')
+        return 'edit', _base(p), p
+    if name in ('Bash', 'PowerShell'):
+        cmd = _first_line(g('command'), 200)
+        return 'shell', _first_line(g('description'), 120) or cmd, shell_program(g('command')) or name.lower()
+    if name == 'WebFetch':
+        return 'web', g('url'), re.sub(r'^https?://([^/]+).*$', r'\1', g('url')) or 'web'
+    if name == 'WebSearch':
+        return 'web', g('query'), 'web search'
+    if name in ('Agent', 'Task'):
+        return 'agent', _first_line(g('description', 'prompt'), 100), g('subagent_type') or 'agent'
+    if name == 'Workflow':
+        m = re.search(r"name:\s*['\"]([^'\"]+)", g('script'))
+        return 'agent', 'workflow ' + (m.group(1) if m else g('name') or ''), 'workflow'
+    if name.startswith('mcp__'):
+        parts = name.split('__')
+        return 'mcp', parts[-1].replace('_', ' '), re.sub(r'^claude_ai_', '', parts[1]).replace('_', ' ') if len(parts) > 2 else 'mcp'
+    if name == 'Skill':
+        return 'skill', g('skill'), g('skill')
+    if name in ('AskUserQuestion', 'ExitPlanMode'):
+        return 'ask', name, ''
+    if name in ('TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskStop', 'TaskList'):
+        return 'plan', name, ''
+    if name in ('Monitor', 'ScheduleWakeup', 'TaskOutput', 'BashOutput'):
+        return 'wait', _first_line(g('description', 'command'), 100) or name, ''
+    return 'other', name, ''
+
+
+def shell_program(cmd: str) -> str:
+    """The program a command line runs: past `cd x &&`, VAR=value and `timeout N`, without its folder and .exe."""
+    import shlex
+    for seg in re.split(r'&&|\|\||[;|\n]|(?<!&)&(?!&)', cmd or ''):
+        try:
+            toks = [t.strip('"\'') for t in shlex.split(seg.strip(), posix=False)]
+        except ValueError:
+            toks = seg.split()
+        while toks and re.match(r'^[A-Za-z_]\w*=', toks[0]):
+            toks.pop(0)
+        if len(toks) > 2 and toks[0] == 'timeout' and toks[1].isdigit():
+            toks = toks[2:]
+        if not toks or toks[0].lower() in ('cd', 'pushd', 'popd', 'set', 'export', 'chcp', '@echo', 'echo', '$env:pythonioencoding'):
+            continue
+        if re.match(r'^(-|\d*[<>]|\d$)', toks[0]):     # a flag or redirect left over from splitting: not a program
+            continue
+        prog = re.sub(r'\.(exe|cmd|bat|ps1)$', '', _base(toks[0]).lower())
+        if prog:
+            return prog
+    return ''
+
+
+def _result_text(content) -> str:
+    if isinstance(content, list):
+        content = ' '.join(b.get('text', '') for b in content if isinstance(b, dict))
+    return _clip(re.sub(r'</?tool_use_error>', '', str(content or '')).strip(), 400)
+
+
+def _act_file(path: Path) -> dict:
+    """Parsed state of one transcript (main or a helper's), updated with the lines added since last time."""
+    key = str(path)
+    st = _act_files.get(key)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return st or {'calls': {}, 'order': [], 'prompts': [], 'think': [], 'bg_done': {}, 'first': None, 'last': None}
+    if st is None or size < st['offset']:
+        st = {'offset': 0, 'calls': {}, 'order': [], 'prompts': [], 'think': [], 'bg_done': {}, 'first': None, 'last': None, 'wait': None,
+              'stops': {}, 'bg_stopped': {}}
+    if size > st['offset']:
+        with open(path, 'rb') as f:
+            f.seek(st['offset'])
+            data = f.read(size - st['offset'])
+        end = data.rfind(b'\n') + 1                    # whole lines only
+        for line in data[:end].split(b'\n'):
+            m = TS_RE.search(line)
+            ts = _iso_ms(m.group(1)) if m else None
+            if ts is None:
+                continue
+            st['first'] = st['first'] or ts
+            st['last'] = max(st['last'] or ts, ts)
+            if b'<tool-use-id>' in line:                # a background command (or agent) finished
+                for tid in TOOLUSE_ID_RE.findall(line):
+                    s = TASK_STATUS_RE.search(line)
+                    st['bg_done'].setdefault(tid.decode(), (ts, s.group(1).decode() if s else 'completed'))
+            if HUMAN_MARK in line and b'"isMeta":true' not in line:
+                st['prompts'].append(ts)
+                st['wait'] = ts
+            elif b'"tool_result"' in line:
+                d = _loads(line) or {}
+                content = (d.get('message') or {}).get('content')
+                for b in content if isinstance(content, list) else []:
+                    if not isinstance(b, dict) or b.get('type') != 'tool_result':
+                        continue
+                    c = st['calls'].get(b.get('tool_use_id'))
+                    if not c:
+                        continue
+                    c['end'], c['ok'] = ts, not b.get('is_error')
+                    if b.get('is_error'):
+                        c['err'] = _result_text(b.get('content'))
+                    elif c['id'] in st['stops']:        # Claude stopped one of its background commands
+                        st['bg_stopped'][st['stops'][c['id']]] = ts
+                    tr = d.get('toolUseResult') if isinstance(d.get('toolUseResult'), dict) else {}
+                    if tr.get('backgroundTaskId'):
+                        c['bg'] = str(tr['backgroundTaskId'])
+                st['wait'] = ts
+            elif b'"type":"assistant"' in line:
+                if st['wait'] and ts > st['wait']:      # Claude was thinking since the prompt or the last tool result
+                    st['think'].append((st['wait'], ts))
+                st['wait'] = None
+                if b'"tool_use"' in line:
+                    d = _loads(line) or {}
+                    content = (d.get('message') or {}).get('content')
+                    for b in content if isinstance(content, list) else []:
+                        if isinstance(b, dict) and b.get('type') == 'tool_use' and b.get('id'):
+                            inp = b.get('input') if isinstance(b.get('input'), dict) else {}
+                            kind, label, target = call_kind(b.get('name') or 'tool', inp)
+                            st['calls'][b['id']] = {'id': b['id'], 'name': b.get('name') or 'tool', 'kind': kind, 'label': label,
+                                                    'target': target, 'start': ts, 'end': None, 'ok': None}
+                            st['order'].append(b['id'])
+                            task = inp.get('task_id') or inp.get('shell_id') or inp.get('bash_id')
+                            if b.get('name') in ('TaskStop', 'KillShell', 'KillBash') and isinstance(task, str):
+                                st['stops'][b['id']] = task
+        st['offset'] += end
+    _act_files[key] = st
+    return st
+
+
+def activity_view(sid: str, scope: str = 'turn') -> dict:
+    """Calls, helpers and flows of one session in a time window: 'turn' (since your last prompt), 'hour', 'all'."""
+    e = find_session(sid)
+    if not e:
+        raise ValueError('Unknown session')
+    main_path = session_path(e)
+    base = main_path.with_suffix('')                   # <proj>/<sid>/ holds subagents/ and workflows/
+    with STATE.lock:
+        run = dict(STATE.running.get(sid) or {})
+    busy, live, now = run.get('status') == 'busy', bool(run), now_ms()
+    try:                                               # anything started before this Claude process went with the one before
+        since = int(run.get('startedAt') or 0)
+    except (TypeError, ValueError):
+        since = 0
+    with _act_lock:
+        files = [('main', main_path, {})]
+        for f in sorted((base / 'subagents').glob('*.jsonl')) + sorted((base / 'subagents').glob('workflows/*/*.jsonl')):
+            meta = read_json(f.with_name(f.stem + '.meta.json'), {}) or {}
+            files.append((f.stem.removeprefix('agent-'), f, dict(meta, workflow=f.parent.name if f.parent.parent.name == 'workflows' else None)))
+        states = {aid: _act_file(p) for aid, p, _ in files}
+        runs = {}
+        for wf in sorted((base / 'workflows').glob('wf_*.json')):
+            w = read_json(wf, {}) or {}
+            runs[w.get('runId') or wf.stem] = {'name': w.get('workflowName') or wf.stem, 'status': w.get('status'), 'task': w.get('taskId')}
+        # which helper belongs to which call: by the call's id, or (workflow agents) by the Workflow call's background task
+        owner = {cid: aid for aid, st in states.items() for cid in st['calls']}
+        by_task = {c.get('bg'): (aid, cid) for aid, st in states.items() for cid, c in st['calls'].items() if c.get('bg')}
+        main = states['main']
+        last_prompt = main['prompts'][-1] if main['prompts'] else (main['first'] or now)
+        agents, calls, think = [], [], []
+        for aid, path, meta in files:
+            st = states[aid]
+            parent, via = None, meta.get('toolUseId')
+            if aid != 'main':
+                if via in owner:
+                    parent = owner[via]
+                elif meta.get('workflow') and runs.get(meta['workflow'], {}).get('task') in by_task:
+                    parent, via = by_task[runs[meta['workflow']]['task']]
+                else:
+                    parent = 'main'                    # not linkable: still shown, under the main agent
+            if aid == 'main':
+                done = not busy
+            else:                                      # a background helper can work on after the main Claude is idle
+                done = bool(meta['finished']) if 'finished' in meta else not busy
+            done = done or not live                    # the session ended: nothing of it runs any more
+            agents.append({'id': aid, 'parent': parent, 'via': via,
+                           'label': 'claude' if aid == 'main' else (meta.get('description') or meta.get('agentType') or 'agent'),
+                           'type': 'main' if aid == 'main' else meta.get('agentType') or 'agent', 'phase': meta.get('workflowPhase'),
+                           'workflow': runs.get(meta.get('workflow') or '', {}).get('name'), 'background': meta.get('requestShape') == 'background',
+                           'start': st['first'], 'end': None if not done else st['last'], 'running': not done})
+            prompts = st['prompts'] or [st['first'] or 0]
+            for cid in st['order']:
+                c = dict(st['calls'][cid], agent=aid)
+                this_process = c['start'] >= since
+                if c['end'] is None:                   # no result: still running, or cut off (Esc, restart, crash)
+                    later = [p for p in prompts if p > c['start']]
+                    if not done and not later and this_process:
+                        c['state'] = 'running'
+                    else:
+                        c['state'], c['end'] = 'interrupted', min(later) if later else st['last']
+                else:
+                    c['state'] = 'ok' if c['ok'] else 'fail'
+                if c.get('bg'):                        # a background command: the result came back at once; it ran on
+                    fin = st['bg_done'].get(cid) or main['bg_done'].get(cid)
+                    stop = st['bg_stopped'].get(c['bg']) or main['bg_stopped'].get(c['bg'])
+                    if fin:
+                        c['bgEnd'], c['bgState'] = fin
+                    elif stop:
+                        c['bgEnd'], c['bgState'] = stop, 'stopped'
+                    else:                              # no end recorded: running if its Claude still is, else it ended with it
+                        c['bgEnd'], c['bgState'] = None, 'running' if live and this_process else 'unknown'
+                calls.append(c)
+            think += [{'agent': aid, 'start': a, 'end': b} for a, b in st['think']]
+    start = {'turn': last_prompt, 'hour': now - 3_600_000}.get(scope, 0)
+    end_of = lambda c: max(c.get('end') or now, c.get('bgEnd') or (now if c.get('bgState') == 'running' else 0))
+    calls = sorted((c for c in calls if end_of(c) >= start), key=lambda c: c['start'])[-ACT_MAX_CALLS:]
+    if calls and scope == 'all':
+        start = calls[0]['start']
+    think = [t for t in think if t['end'] >= start]
+    shown = {c['agent'] for c in calls} | {'main'}
+    agents = [a for a in agents if a['id'] in shown]
+    return {'now': now, 'busy': busy, 'live': live, 'scope': scope, 'start': start, 'cwd': e.get('cwd') or '',
+            'agents': agents, 'calls': calls, 'think': think, 'flows': flow_nodes(calls, e.get('cwd') or ''),
+            'sig': f"{len(calls)}:{sum(os.path.getsize(p) for _, p, _ in files if p.exists())}:{busy}"}
+
+
+FLOW_SIDE_MAX = 12
+
+
+def flow_nodes(calls: list[dict], cwd: str) -> dict:
+    """What flowed in (read, searched, fetched), out (edited) and both ways (commands, MCP), counted per agent.
+    Capped per side, with the rest folded into one "+N more" node. Shell commands' own file access isn't visible."""
+    nodes: dict[tuple, dict] = {}
+
+    def add(side, key, kind, label, title, c):
+        n = nodes.setdefault((side, key), {'side': side, 'key': key, 'kind': kind, 'label': label, 'titles': [], 'n': 0,
+                                           'fail': 0, 'running': False, 'agents': {}, 'ids': []})
+        n['n'] += 1
+        if len(n['ids']) < 300:                        # its calls, to light them up on the timeline
+            n['ids'].append(c['id'])
+        n['fail'] += c['state'] == 'fail'
+        n['running'] = n['running'] or c['state'] == 'running' or c.get('bgState') == 'running'
+        n['agents'][c['agent']] = n['agents'].get(c['agent'], 0) + 1
+        if title and title not in n['titles'] and len(n['titles']) < 8:
+            n['titles'].append(title)
+
+    def rel(p):                                        # in the project: its path there; elsewhere: folder\name
+        if p and cwd and _inside(p, cwd):
+            return os.path.relpath(p, cwd)
+        parts = re.split(r'[\\/]+', (p or '').rstrip('\\/'))
+        return '…\\' + '\\'.join(parts[-2:]) if len(parts) > 2 else (p or '')
+
+    for c in calls:
+        k = c['kind']
+        if k in ('read', 'edit') and c['target']:
+            add('in' if k == 'read' else 'out', os.path.normcase(os.path.normpath(c['target'])), k, rel(c['target']), c['target'], c)
+        elif k == 'search':
+            add('in', 'search', k, 'searches', c['label'], c)
+        elif k == 'web':
+            add('in', 'web:' + c['target'], k, c['target'], c['label'], c)
+        elif k == 'skill':
+            add('in', 'skill:' + c['target'], k, 'skill ' + c['target'], '', c)
+        elif k == 'shell':
+            add('both', 'sh:' + c['target'], k, c['target'], c['label'], c)
+        elif k == 'mcp':
+            add('both', 'mcp:' + c['target'], k, c['target'], c['label'], c)
+    out = {}
+    for side in ('in', 'out', 'both'):
+        items = sorted((n for n in nodes.values() if n['side'] == side), key=lambda n: -n['n'])
+        if len(items) > FLOW_SIDE_MAX:
+            rest = items[FLOW_SIDE_MAX - 1:]
+            agents: dict[str, int] = {}
+            for n in rest:
+                for a, v in n['agents'].items():
+                    agents[a] = agents.get(a, 0) + v
+            items = items[:FLOW_SIDE_MAX - 1] + [{'side': side, 'key': 'more', 'kind': 'more', 'label': f'+{len(rest)} more',
+                                                  'titles': [n['label'] for n in rest[:20]], 'n': sum(n['n'] for n in rest),
+                                                  'fail': sum(n['fail'] for n in rest), 'running': any(n['running'] for n in rest),
+                                                  'agents': agents, 'ids': [i for n in rest for i in n['ids']][:300]}]
+        out[side] = items
+    return out
+
+
+# --------------------------------------------------------------------------
 # Full-text search: your prompts and Claude's replies in every transcript (not tool output), kept in memory and
 # indexed in the background, newest sessions first
 # --------------------------------------------------------------------------
@@ -2388,6 +2687,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not p or not p.exists():
                     return self._send(404, {'error': 'Unknown session'})
                 return self._send(200, read_session_log(p, limit))
+            if path == '/api/activity':
+                q = parse_qs(urlparse(self.path).query)
+                scope = (q.get('scope') or ['turn'])[0]
+                try:
+                    return self._send(200, activity_view((q.get('id') or [''])[0], scope if scope in ('turn', 'hour', 'all') else 'turn'))
+                except ValueError as ex:
+                    return self._send(400, {'error': str(ex)})
             if path in ('/api/usage', '/api/usage-summary', '/api/search', '/api/setup'):
                 q = parse_qs(urlparse(self.path).query)
                 arg = (q.get('id') or q.get('q') or q.get('cwd') or [''])[0]

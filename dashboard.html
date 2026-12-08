@@ -269,6 +269,41 @@ body.resizing .list.closing .splitter::after { background: var(--red); }
 .dl.dh { margin-top: 10px; color: var(--t-faint); }
 .dl.dh:first-child { margin-top: 0; }
 
+/* activity: what a session's Claude and its helpers did. Flow map (in → agents → out) above, timeline below. */
+.act { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--t-bg);
+  --k-read: #61afef; --k-search: #56b6c2; --k-edit: #e5c07b; --k-shell: #98c379; --k-web: #c678dd; --k-agent: #d19a66;
+  --k-mcp: #f0a6ca; --k-skill: #b1b9f9; --k-ask: #f9f1a5; --k-plan: #7f848e; --k-wait: #7f848e; --k-other: #7f848e; --k-more: #5c6370; }
+.act-bar { flex: none; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 4px 12px; border-bottom: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+.act-bar .tabs { display: flex; border: 1px solid var(--line-2); border-radius: 2px; }
+.act-bar .tabs .tb { height: 22px; padding: 0 8px; border: 0; border-radius: 0; }
+.act-bar .tabs .tb.is-on { background: var(--bg-3); color: var(--hi); }
+.act-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.act-map { flex: none; height: 42%; min-height: 170px; border-bottom: 1px solid var(--line); overflow-x: hidden; overflow-y: auto; }
+.act-tl { flex: 1; min-height: 0; overflow: auto; }
+.act-info { flex: none; min-height: 24px; padding: 3px 12px; border-top: 1px solid var(--line); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act svg { display: block; font: 12px var(--mono); }
+.act svg text { fill: var(--t-fg); }
+.act svg .dim { fill: var(--t-faint); }
+.act svg .node rect { fill: var(--bg-1); stroke: var(--line-2); }
+.act svg .node.agent rect { fill: var(--bg-2); stroke: var(--dim); }
+.act svg .node.run rect { stroke: var(--green); }
+.act svg .node:hover rect, .act svg .node.sel rect { stroke: var(--hi); }
+.act svg .node, .act svg .blk { cursor: pointer; }
+.act svg .edge { fill: none; stroke-opacity: .5; }
+.act svg .edge.flowing { stroke-opacity: .9; stroke-dasharray: 6 5; animation: flow .7s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -11; } }
+.act svg .tree { stroke: var(--line-2); fill: none; }
+.act svg .blk.fail { stroke: var(--red); stroke-width: 1.5; }
+.act svg .blk.interrupted { fill-opacity: .35; stroke: var(--dim); stroke-dasharray: 3 2; }
+.act svg .blk.running { animation: pulse 1.2s ease-in-out infinite; }
+.act svg .blk.sel { stroke: var(--hi); stroke-width: 2; }
+@keyframes pulse { 50% { fill-opacity: .45; } }
+.act svg .think { fill: #3a3f4b; }
+.act svg .lane-bg { fill: rgba(255, 255, 255, .02); }
+.act svg .gap { stroke: var(--line-2); stroke-dasharray: 2 3; }
+.act svg .now { stroke: var(--green); stroke-width: 1; }
+@media (prefers-reduced-motion: reduce) { .act svg .edge.flowing, .act svg .blk.running { animation: none; } }
+
 /* built-in terminal */
 .term-host { flex: 1; min-height: 0; position: relative; background: var(--t-bg); }
 .term-wrap { position: absolute; inset: 6px 4px 4px 10px; overflow: hidden; }
@@ -517,6 +552,7 @@ const S = {
   // side panes, as columns of session ids: [0] = under the main pane, [1..] = more columns (an older flat split becomes a column)
   cols: ls('cols', null) || (ls('split', []).length ? [[], ls('split', [])] : [[]]),
   placeNext: null,                                             // where the next task from the task box goes (a "+" strip)
+  act: null, actScope: ls('actScope', 'turn'), actSel: null,   // activity tab: data, time span, the clicked call or node
 };
 Object.defineProperty(S, 'split', { get: () => S.cols.flat() });   // every session in a side pane
 const BASE_TITLE = document.title;
@@ -868,7 +904,7 @@ function itemHTML(s, scoped) {
 
 // sessions with a built-in terminal show it; the log and the changes stay one click away
 const paneMode = s => s.bgOnly ? (termOf(s)?.alive ? 'term' : 'bginfo') : s.pseudo ? 'term'
-  : S.paneView === 'changes' ? 'changes' : termOf(s) && S.paneView !== 'log' ? 'term' : 'log';
+  : S.paneView === 'changes' ? 'changes' : S.paneView === 'activity' ? 'activity' : termOf(s) && S.paneView !== 'log' ? 'term' : 'log';
 
 function renderDetail() {
   const s = byId(S.active);
@@ -889,6 +925,13 @@ function renderDetail() {
       ? `<div class="bginfo">background agent · ${esc(s.bg.state || 'running')}${s.bg.startedAt ? ' · started ' + esc(stamp(s.bg.startedAt)) : ''}
            <span>It runs without a window. <b>open here</b> shows it in a terminal in this app (claude attach); closing that terminal leaves it running.
            <b>end session</b> stops it.</span></div>`
+      : mode === 'activity'
+      ? `<div class="act" id="act"><div class="act-bar"><span class="tabs" role="group" aria-label="Time span">${
+          [['turn', 'this turn'], ['hour', 'last hour'], ['all', 'whole session']].map(([k, l]) =>
+            `<button class="tb tb--bare ${S.actScope === k ? 'is-on' : ''}" data-ascope="${k}" aria-pressed="${S.actScope === k}">${l}</button>`).join('')}</span>
+           <span class="act-sum" id="actSum">reading…</span></div>
+           <div class="act-map" id="actMap" aria-label="What flowed in and out"></div><div class="act-tl" id="actTl" aria-label="Timeline"></div>
+           <div class="act-info" id="actInfo"></div></div>`
       : mode === 'changes'
       ? `<div class="chg" id="chg"><div class="chg-side"><div class="chg-sum" id="chgSum"></div>
            <div class="chg-files" id="chgFiles" aria-label="Changed files"><div class="placeholder">reading changes…</div></div></div>
@@ -898,6 +941,7 @@ function renderDetail() {
     S.detailKey = key; S.topSig = null;
     if (mode === 'term') mountTerm(s.term);
     else if (mode === 'changes') { S.chg = null; refreshChanges(true); }
+    else if (mode === 'activity') { S.act = null; refreshActivity(true); }
     else if (mode === 'log') { $('#out').addEventListener('scroll', onOutScroll, { passive: true }); paintLog(null); }
   }
   const sig = JSON.stringify([s, S.data.settings.extraArgs, S.data.settings.terminal, termOf(s)]);
@@ -1007,8 +1051,8 @@ function setInfo(on) {
 function renderOutTools() {
   const el = $('#otools'), s = byId(S.active);
   if (!el || !s) return;
-  const mode = $('#termHost') ? 'term' : $('#chg') ? 'changes' : 'log';
-  const tabs = (termOf(s) ? [['term', 'terminal']] : []).concat([['log', 'log'], ['changes', 'changes']]);
+  const mode = $('#termHost') ? 'term' : $('#chg') ? 'changes' : $('#act') ? 'activity' : 'log';
+  const tabs = (termOf(s) ? [['term', 'terminal']] : []).concat([['log', 'log'], ['changes', 'changes'], ['activity', 'activity']]);
   const h = s.pseudo || s.bgOnly ? '' : `<span class="tabs">${tabs.map(([k, label]) =>
     `<button class="tb tb--bare ${mode === k ? 'is-on' : ''}" data-act="pane-${k}" aria-pressed="${mode === k}">${label}</button>`).join('')}</span>`;
   if (el.innerHTML !== h) el.innerHTML = h;
@@ -1576,6 +1620,243 @@ function diffHTML(text) {
   }).join('');
 }
 
+// ---------------- activity: what a session's Claude and its helpers are doing ----------------
+// Flow map: what was read or searched (left) flows into Claude and its helpers (middle), what was edited (right),
+// commands and MCP both ways (right, ⇄). Timeline: one lane per agent plus background commands; idle gaps are cut
+// out of the time axis. Click a call, a node or an agent for its details; a node or agent lights up its calls.
+const KINDS = new Set(['read', 'search', 'edit', 'shell', 'web', 'agent', 'mcp', 'skill', 'ask', 'plan', 'wait', 'other', 'more']);
+const kc = k => `var(--k-${KINDS.has(k) ? k : 'other'})`;
+const KIND_WORD = { shell: 'command', mcp: 'MCP', ask: 'question' };
+const clipTxt = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, Math.max(1, n - 1)) + '…' : s; };
+function fmtDur(ms) {                                   // all divisors here are constants
+  if (ms == null || !(ms >= 0)) return '';
+  if (ms < 1000) return (ms / 1000).toFixed(1) + 's';
+  const s = Math.round(ms / 1000);
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
+}
+
+async function refreshActivity(force) {
+  const s = byId(S.active);
+  if (!s || !$('#act') || S.actBusy) return;
+  S.actBusy = true;
+  const id = s.id, scope = S.actScope;
+  try {
+    const r = await api(`/api/activity?scope=${scope}&id=${encodeURIComponent(id)}`);
+    if (id !== S.active || scope !== S.actScope || !$('#act')) return;
+    // redraw when something changed; while Claude works, time moves on, so every time
+    const changed = force || !S.act || S.act.for !== id || S.act.sig !== r.sig || r.busy || S.act.busy !== r.busy;
+    S.act = Object.assign(r, { for: id });
+    if (changed) paintActivity();
+  } catch (e) {
+    if ($('#actSum')) $('#actSum').textContent = e.message;
+  } finally { S.actBusy = false; }
+}
+setInterval(() => { if ($('#act') && !document.hidden) refreshActivity(); }, 2500);
+new ResizeObserver(() => { if ($('#act') && S.act) paintActivity(); }).observe($('#panes'));
+
+// main agent first, each helper under the agent that started it
+function agentOrder(d) {
+  const kids = {}, out = [], seen = new Set();
+  for (const a of d.agents) if (a.id !== 'main') (kids[a.parent || 'main'] ||= []).push(a);
+  const walk = (a, depth) => {
+    if (seen.has(a.id)) return;
+    seen.add(a.id); out.push({ ...a, depth: Math.min(depth, 4) });
+    (kids[a.id] || []).sort((x, y) => (x.start || 0) - (y.start || 0)).forEach(k => walk(k, depth + 1));
+  };
+  const main = d.agents.find(a => a.id === 'main');
+  if (main) walk(main, 0);
+  for (const a of d.agents) walk(a, 1);                 // its starter isn't in this view: still shown
+  return out;
+}
+
+function paintActivity() {
+  const d = S.act;
+  if (!d || !$('#act')) return;
+  const calls = d.calls, fails = calls.filter(c => c.state === 'fail').length, helpers = d.agents.filter(a => a.id !== 'main').length;
+  const last = calls.reduce((m, c) => Math.max(m, c.end || d.now, c.bgEnd || 0), d.start);
+  const running = calls.filter(c => c.state === 'running' || c.bgState === 'running');
+  $('#actSum').textContent = calls.length ? [`${calls.length} call${calls.length === 1 ? '' : 's'}`, fails ? `${fails} failed` : null,
+    helpers ? `${helpers} helper${helpers === 1 ? '' : 's'}` : null, fmtDur((d.busy ? d.now : last) - d.start),
+    running.length ? 'now: ' + running.slice(0, 2).map(c => c.label || c.name).join(', ') : null].filter(Boolean).join(' · ')
+    : 'nothing in this time span';
+  paintMap(d);
+  paintTimeline(d);
+  showActInfo();
+}
+
+function paintMap(d) {
+  const box = $('#actMap');
+  const W = Math.max(320, box.clientWidth), H0 = Math.max(160, box.clientHeight);
+  const order = agentOrder(d), MAXA = 9, shown = order.slice(0, MAXA), extra = order.slice(MAXA);
+  const aNodes = shown.map(a => ({ id: a.id, label: a.label, depth: a.depth, running: a.running,
+    sub: a.workflow ? `workflow ${a.workflow}${a.phase ? ' · ' + a.phase : ''}` : a.background ? 'background' : a.type !== 'main' ? a.type : '' }));
+  if (extra.length) aNodes.push({ id: '+', label: `+${extra.length} helpers`, depth: 1, running: extra.some(a => a.running), sub: '' });
+  const agentOf = id => shown.some(a => a.id === id) ? id : extra.length ? '+' : 'main';
+  const left = d.flows.in, right = d.flows.out.concat(d.flows.both);
+  const H = Math.max(H0, Math.max(left.length, right.length, aNodes.length, 1) * 24 + 16);
+  const colW = Math.min(300, Math.floor(W * 0.31)), aw = Math.min(240, Math.floor(W * 0.26));
+  const xL = 8, xA = Math.floor((W - aw) / 2), xR = W - 8 - colW;
+  const yAt = (i, n) => Math.round((H / (n + 1)) * (i + 1));          // n + 1 >= 1
+  const maxN = Math.max(1, ...left.map(n => n.n), ...right.map(n => n.n));
+  const wOf = n => 1 + 5 * n / maxN;                                   // maxN >= 1
+  const aPos = new Map(aNodes.map((a, i) => [a.id, { x: xA + a.depth * 12, y: yAt(i, aNodes.length), w: aw - a.depth * 12 }]));
+  const curve = (x1, y1, x2, y2, k, w, flow) => {
+    const mx = Math.round((x1 + x2) / 2);
+    return `<path class="edge ${flow ? 'flowing' : ''}" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="${kc(k)}" stroke-width="${w.toFixed(1)}"></path>`;
+  };
+  const node = (n, x, y, key) => {
+    const chars = Math.max(4, Math.floor((colW - 52) / 7.3));
+    return `<g class="node ${n.running ? 'run' : ''} ${S.actSel === 'n:' + key ? 'sel' : ''}" data-anode="${key}" transform="translate(${x},${y - 10})">
+      <title>${esc([n.label, ...(n.titles || []).filter(t => t !== n.label)].join('\n'))}</title>
+      <rect width="${colW}" height="20" rx="2"></rect><rect width="3" height="20" fill="${kc(n.kind)}"></rect>
+      <text x="9" y="14">${esc((n.side === 'both' ? '⇄ ' : '') + clipTxt(n.label, chars))}</text>
+      <text x="${colW - 6}" y="14" text-anchor="end" class="dim">${n.fail ? n.fail + '✗ ' : ''}${n.n}</text></g>`;
+  };
+  let edges = '', nodes = '', tree = '';
+  left.forEach((n, i) => {
+    const y = yAt(i, left.length);
+    nodes += node(n, xL, y, 'l' + i);
+    for (const [a, c] of Object.entries(n.agents)) { const p = aPos.get(agentOf(a)); if (p) edges += curve(xL + colW, y, p.x, p.y, n.kind, wOf(c), n.running); }
+  });
+  right.forEach((n, i) => {
+    const y = yAt(i, right.length);
+    nodes += node(n, xR, y, 'r' + i);
+    for (const [a, c] of Object.entries(n.agents)) { const p = aPos.get(agentOf(a)); if (p) edges += curve(p.x + p.w, p.y, xR, y, n.kind, wOf(c), n.running); }
+  });
+  aNodes.forEach(a => {
+    const p = aPos.get(a.id), parent = aPos.get(order.find(o => o.id === a.id)?.parent || (a.id === '+' ? 'main' : ''));
+    if (a.depth && parent) tree += `<path class="tree" d="M${parent.x + 6},${parent.y + 12} V${p.y} H${p.x}"></path>`;
+    nodes += `<g class="node agent ${a.running ? 'run' : ''} ${S.actSel === 'a:' + a.id ? 'sel' : ''}" data-aagent="${esc(a.id)}" transform="translate(${p.x},${p.y - 12})">
+      <title>${esc(a.label + (a.sub ? '\n' + a.sub : ''))}</title><rect width="${p.w}" height="24" rx="3"></rect>
+      ${a.running ? `<circle cx="${p.w - 10}" cy="12" r="3.5" fill="var(--green)"></circle>` : ''}
+      <text x="8" y="16">${esc(clipTxt(a.label, Math.max(4, Math.floor((p.w - 26) / 7.3))))}</text></g>`;
+  });
+  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${edges}${tree}${nodes}</svg>`;
+}
+
+function paintTimeline(d) {
+  const box = $('#actTl');
+  const W = Math.max(360, box.clientWidth - 2), LBL = Math.min(180, Math.floor(W * 0.18)), PAD = 10, GAP = 45000, ROW = 16, LP = 5;
+  const now = d.now, t0 = d.start, hl = S.actHl;
+  const lanes = agentOrder(d).map(a => ({ id: a.id, label: a.label, depth: a.depth, items: [], think: [] }));
+  const laneOf = new Map(lanes.map(l => [l.id, l]));
+  for (const c of d.calls) (laneOf.get(c.agent) || lanes[0]).items.push({ c, s: Math.max(c.start, t0), e: Math.max(c.end || now, c.start) });
+  const bg = { id: 'bg', label: 'background commands', depth: 0, items: [], think: [] };
+  for (const c of d.calls) if (c.bg) bg.items.push({ c, bg: true, s: Math.max(c.end || c.start, t0), e: c.bgEnd || (c.bgState === 'running' ? now : c.end || c.start) });
+  if (bg.items.length) lanes.push(bg);
+  for (const t of d.think) if (t.end >= t0) laneOf.get(t.agent)?.think.push({ s: Math.max(t.start, t0), e: t.end });
+  // time axis: busy stretches at full scale, idle gaps (> 45 s) folded into a small break
+  const iv = [];
+  for (const l of lanes) { for (const it of l.items) iv.push([it.s, Math.max(it.e, it.s + 1)]); for (const t of l.think) iv.push([t.s, t.e]); }
+  if (d.busy) iv.push([now - 1, now]);
+  iv.sort((a, b) => a[0] - b[0]);
+  const segs = [];
+  for (const [a, b] of iv) { const m = segs[segs.length - 1]; if (m && a <= m[1] + GAP) m[1] = Math.max(m[1], b); else segs.push([a, b]); }
+  if (!segs.length) segs.push([t0, Math.max(t0 + 1, now)]);
+  const gaps = segs.length - 1, room = W - LBL - PAD * 2;
+  const brk = gaps ? Math.max(4, Math.min(18, (room - 140) / gaps)) : 0;    // gaps >= 1 in this branch
+  const active = segs.reduce((s, [a, b]) => s + (b - a), 0);
+  const k = Math.max(40, room - gaps * brk) / Math.max(1, active);       // active >= 1
+  let x = LBL + PAD;
+  const map = segs.map(([a, b], i) => { const m = { a, b, x }; x += (b - a) * k + (i < gaps ? brk : 0); return m; });
+  const X = t => {
+    for (let i = 0; i < map.length; i++) {
+      if (t < map[i].a) return i ? map[i - 1].x + (map[i - 1].b - map[i - 1].a) * k : map[i].x;
+      if (t <= map[i].b) return map[i].x + (t - map[i].a) * k;
+    }
+    const m = map[map.length - 1];
+    return m.x + (m.b - m.a) * k;
+  };
+  // lanes: calls that overlap in time (parallel ones) stack into rows, at most 6; ones just after each other share a row
+  let y = 18, body = '', labels = '';
+  lanes.forEach((l, li) => {
+    const rows = [], MAXROWS = 6;
+    const placed = l.items.sort((a, b) => a.s - b.s).map(it => {
+      const x1 = X(it.s), x2 = Math.max(x1 + 3, X(it.e));
+      let r = rows.findIndex(end => end <= it.s);
+      if (r < 0) { r = Math.min(rows.length, MAXROWS - 1); if (r === rows.length) rows.push(0); }
+      rows[r] = Math.max(rows[r], it.e);
+      return { ...it, x1, x2, r };
+    });
+    const h = Math.max(1, rows.length) * ROW + LP * 2 + 3;
+    body += `<rect class="lane-bg" x="0" y="${y}" width="${W}" height="${h}" ${li % 2 ? '' : 'fill-opacity="0"'}></rect>`;
+    labels += `<text x="${8 + l.depth * 10}" y="${y + 15}" class="${l.id === 'bg' ? 'dim' : ''}">${esc(clipTxt(l.label, Math.max(4, Math.floor((LBL - 12 - l.depth * 10) / 7.3))))}</text>`;
+    for (const t of l.think) body += `<rect class="think" x="${X(t.s).toFixed(1)}" y="${y + h - 4}" width="${Math.max(1, X(t.e) - X(t.s)).toFixed(1)}" height="3"><title>thinking ${fmtDur(t.e - t.s)}</title></rect>`;
+    for (const p of placed) {
+      const c = p.c, st = p.bg ? (c.bgState === 'failed' || c.bgState === 'killed' ? 'fail' : c.bgState === 'running' ? 'running' : 'ok') : c.state;
+      const dim = hl && !hl.has(c.id) ? ' fill-opacity="0.18"' : '';
+      const dur = (p.bg ? (c.bgEnd || now) - (c.end || c.start) : (c.end || now) - c.start);
+      const tip = [`${KIND_WORD[c.kind] || c.kind}${p.bg ? ' (background)' : ''}: ${c.label || c.name}`, c.target && c.target !== c.label ? c.target : '',
+        `${fmtDur(dur)} · ${p.bg ? c.bgState : c.state}`, c.err || ''].filter(Boolean).join('\n');
+      const yy = y + LP + p.r * ROW, w = p.x2 - p.x1;
+      body += `<rect class="blk ${st} ${S.actSel === 'c:' + c.id ? 'sel' : ''}" data-acall="${esc(c.id)}" data-abg="${p.bg ? 1 : ''}" x="${p.x1.toFixed(1)}" y="${yy}"
+        width="${w.toFixed(1)}" height="${ROW - 3}" rx="2" fill="${kc(c.kind)}"${p.bg ? ' fill-opacity="0.5"' : ''}${dim}><title>${esc(tip)}</title></rect>`;
+      if (w > 54) body += `<text x="${(p.x1 + 4).toFixed(1)}" y="${yy + 10}" fill="#0c0c0c" style="fill:#0c0c0c;pointer-events:none;font-size:10.5px">${esc(clipTxt(c.label || c.name, Math.floor((w - 6) / 6.4)))}</text>`;
+    }
+    y += h;
+  });
+  // folded gaps, the clock at both ends, and "now"
+  let axis = '';
+  map.slice(0, -1).forEach((m, i) => {
+    const gx = m.x + (m.b - m.a) * k + brk / 2;
+    axis += `<line class="gap" x1="${gx.toFixed(1)}" y1="14" x2="${gx.toFixed(1)}" y2="${y}"></line>`;
+    if (brk >= 12) axis += `<text x="${gx.toFixed(1)}" y="11" text-anchor="middle" class="dim" style="font-size:10px">${fmtDur(map[i + 1].a - m.b).split(' ')[0]}</text>`;
+  });
+  axis += `<text x="${LBL + PAD}" y="11" class="dim" style="font-size:10px">${clock(map[0].a)}</text>`;
+  axis += `<text x="${W - PAD}" y="11" text-anchor="end" class="dim" style="font-size:10px">${d.busy ? 'now' : clock(map[map.length - 1].b)}</text>`;
+  if (d.busy) axis += `<line class="now" x1="${X(now).toFixed(1)}" y1="14" x2="${X(now).toFixed(1)}" y2="${y}"></line>`;
+  box.innerHTML = `<svg width="${W}" height="${y + 6}" viewBox="0 0 ${W} ${y + 6}">${body}${axis}${labels}</svg>`;
+}
+
+function showActInfo() {
+  const el = $('#actInfo'), d = S.act, sel = S.actSel || '';
+  if (!el || !d) return;
+  let txt = '';
+  if (sel.startsWith('c:')) {
+    const c = d.calls.find(x => x.id === sel.slice(2));
+    if (c) txt = [`${KIND_WORD[c.kind] || c.kind} · ${c.name}`, c.label, c.target && c.target !== c.label ? c.target : '',
+      `${fmtDur((c.end || d.now) - c.start)} ${c.state}`, c.bg ? `background ${c.bgState}${c.bgEnd ? ' after ' + fmtDur(c.bgEnd - c.start) : ''}` : '',
+      c.err || ''].filter(Boolean).join(' · ');
+  } else if (sel.startsWith('n:')) {
+    const side = sel[2] === 'l' ? d.flows.in : d.flows.out.concat(d.flows.both), n = side[+sel.slice(3)];
+    if (n) txt = `${n.label} · ${n.n} call${n.n === 1 ? '' : 's'}${n.fail ? `, ${n.fail} failed` : ''}${n.titles?.length ? ' · ' + n.titles.join(' · ') : ''}`;
+  } else if (sel.startsWith('a:')) {
+    const a = d.agents.find(x => x.id === sel.slice(2)), n = d.calls.filter(c => c.agent === sel.slice(2)).length;
+    if (a) txt = [a.label, a.type !== 'main' ? a.type : '', a.workflow ? `workflow ${a.workflow}${a.phase ? ' · ' + a.phase : ''}` : '',
+      a.background ? 'background' : '', `${n} calls`, a.running ? 'working' : 'done'].filter(Boolean).join(' · ');
+  }
+  el.textContent = txt;
+  el.title = txt;
+}
+
+$('#panes').addEventListener('click', e => {
+  if (!e.target.closest('#act')) return;
+  const sc = e.target.closest('[data-ascope]');
+  if (sc) {
+    S.actScope = sc.dataset.ascope; lsSet('actScope', S.actScope);
+    S.actSel = null; S.actHl = null;
+    document.querySelectorAll('#act [data-ascope]').forEach(b => { const on = b.dataset.ascope === S.actScope; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', on); });
+    S.act = null; $('#actSum').textContent = 'reading…';
+    return refreshActivity(true);
+  }
+  const call = e.target.closest('[data-acall]'), nd = e.target.closest('[data-anode]'), ag = e.target.closest('[data-aagent]');
+  if (call) { S.actSel = 'c:' + call.dataset.acall; S.actHl = null; }
+  else if (nd) {
+    const key = nd.dataset.anode, d = S.act;
+    const n = (key[0] === 'l' ? d.flows.in : d.flows.out.concat(d.flows.both))[+key.slice(1)];
+    S.actSel = S.actSel === 'n:' + key ? null : 'n:' + key;
+    S.actHl = S.actSel && n ? new Set(n.ids) : null;
+  } else if (ag) {
+    const id = ag.dataset.aagent;
+    S.actSel = S.actSel === 'a:' + id ? null : 'a:' + id;
+    S.actHl = S.actSel ? new Set(S.act.calls.filter(c => c.agent === id).map(c => c.id)) : null;
+  } else if (e.target.closest('svg')) { S.actSel = null; S.actHl = null; }
+  else return;
+  paintActivity();
+});
+
 // ---------------- parallel attempts ----------------
 async function keepAttempt(id) {
   const s = byId(id);
@@ -1911,6 +2192,7 @@ function act(name, id, el) {
     case 'pane-term': S.paneView = 'term'; return renderDetail();
     case 'pane-log': S.paneView = 'log'; renderDetail(); return refreshLog(true);
     case 'pane-changes': S.paneView = 'changes'; return renderDetail();
+    case 'pane-activity': S.paneView = 'activity'; return renderDetail();
     case 'changes': if (id !== S.active) toMain(id); S.paneView = 'changes'; return renderDetail();
     case 'review': return reviewSession(id);
     case 'open-folder': return post('/api/open-folder', { id });
