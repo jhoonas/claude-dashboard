@@ -48,8 +48,9 @@ This works by giving the shortcut the taskbar ID Edge uses for the dashboard win
 - **Session list** (left), in groups:
   - **open**: running in a terminal. Green **running** = Claude is working, amber **ready** = Claude is done and it's your turn, amber **needs you** = a permission prompt or question is waiting for your answer.
     - Under each open session: what Claude is doing right now ("editing server.py", "running the tests"), or, when it's your turn, the start of its last reply.
+  - **projects**: one row per project (see [Projects](#projects)); click it to show its chats that aren't open. **+** makes a new project, right-click a project to edit it.
   - **closed**: closed, crashed or lost in a restart, shown in red. Use **reopen all** to bring them back.
-  - Everything else: today, yesterday, last 7 days, then one group per month.
+  - Everything else: today, yesterday, last 7 days, then one group per month. These and the projects start folded; click one to open it (it stays open). While you search, everything that matches shows.
   - Each row shows the title, the folder, and the status (open sessions) or the time.
 - **Resize the list** by dragging its right edge. Double-click the edge for the default width. Drag it all the way left, click **‹** next to the folder picker, or press `Ctrl+B` to hide it. The **›** strip on the left, `Ctrl+B` or `/` brings it back. The width and hidden state are remembered.
 - **Search and folder picker** above the list. Search covers titles, prompts and folder paths, and from 3 characters on also everything you and Claude said in every session (not tool output); a match shows a snippet under the session. Picking a folder shows only its sessions, with **+ new task** and **open folder**.
