@@ -2192,6 +2192,7 @@ def project_by_process(ppid: int) -> str | None:
     parents, pid, hops = parent_map(), ppid, 0
     while isinstance(pid, int) and pid > 4 and hops < 6:
         if pid in by_pid:
+            PENDING_LAUNCHES.pop(pid, None)            # a window counts once: leaving the project later sticks
             return by_pid[pid]
         pid, hops = parents.get(pid), hops + 1
     return None
@@ -2906,10 +2907,11 @@ def link_terms(running: dict) -> None:
         while isinstance(pid, int) and pid > 4 and hops < 6:
             t = by_pid.get(pid)
             if t:
-                old = t.sid
+                old, old_pid = t.sid, t.claude_pid
                 t.sid, t.status, t.waiting_for = sid, info.get('status') or 'idle', info.get('waitingFor')
                 t.claude_pid = info.get('pid')
-                if sid != old:
+                # its first id, or a new one in the same process (/clear); not a claude run from inside the chat
+                if sid != old and (old is None or old_pid == info.get('pid')):
                     project_follow(t, old, sid)
                 break
             pid, hops = parents.get(pid), hops + 1
