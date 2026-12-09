@@ -1261,13 +1261,32 @@ function mountTerm(id, host = $('#termHost')) {
     t.opened = true;
     try {                                              // GPU renderer: crisp block/box glyphs, smooth redraws
       const gl = new WebglAddon.WebglAddon();
-      gl.onContextLoss(() => gl.dispose());
+      gl.onContextLoss(() => { gl.dispose(); t.gl = null; });   // falls back to the built-in renderer
       t.xt.loadAddon(gl);
-    } catch {}                                         // falls back to the built-in renderer
+      t.gl = gl;
+      document.fonts?.ready.then(() => redrawGlyphs(t));
+    } catch {}
+  } else {
+    redrawGlyphs(t);                                   // shown again: draw its letters afresh
   }
   requestAnimationFrame(() => fitTerm(t, true));
   if (S.focusTerm === id) { S.focusTerm = null; setTimeout(() => t.xt.focus(), 40); }
 }
+
+// The GPU renderer draws each letter once into an image it reuses. If that happened while the window was hidden,
+// asleep or on a screen with other scaling, the letters come out blank: backgrounds and cursor show, text doesn't,
+// and it stays so. Drawing them again fixes it; cheap enough to do whenever the window comes back.
+function redrawGlyphs(t) {
+  if (!t?.gl || !t.opened) return;
+  try { t.gl.clearTextureAtlas(); t.xt.refresh(0, t.xt.rows - 1); } catch {}
+}
+const redrawAllGlyphs = () => { for (const t of XT.values()) if (t.wrap.isConnected) redrawGlyphs(t); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) redrawAllGlyphs(); });
+window.addEventListener('focus', redrawAllGlyphs);
+document.fonts?.addEventListener?.('loadingdone', redrawAllGlyphs);
+(function watchScaling() {                             // moved to a screen with other scaling (or zoomed)
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => { redrawAllGlyphs(); watchScaling(); }, { once: true });
+})();
 
 function syncTerms(d) {   // forget terminals the server no longer has
   for (const [id, t] of XT) {
