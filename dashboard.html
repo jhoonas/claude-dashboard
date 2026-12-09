@@ -234,6 +234,7 @@ body.resizing .list.closing .splitter::after { background: var(--red); }
 .ev-p { margin-top: 14px; background: var(--t-user); }
 .ev-p .mk { color: var(--t-dim); }
 .ev-p .tx { color: var(--t-hi); }
+.ev-m .tx { color: var(--t-fg); }
 .ev-c .mk { color: var(--t-ok); }
 .ev-c.fail .mk { color: var(--t-err); }
 .ev-e .mk, .ev-e .tx { color: var(--t-err); }
@@ -1533,6 +1534,7 @@ function evHTML(e, ts) {
     tx = `<b>${esc(e.name)}</b>${e.text ? `(${shell ? hl(e.text, true) : esc(e.text)})` : ''}`;
   }
   else if (e.k === 'error') { cls = 'ev-e'; mk = '⎿'; tx = esc(e.text); }
+  else if (e.k === 'peer') { cls = 'ev-p ev-m'; mk = '⇄'; tx = `<b>from ${esc(e.from)}</b>\n${md(e.text)}`; }   // another chat's message
   else { cls = 'ev-t'; mk = '●'; tx = md(e.text); }
   return `<div class="ev ${cls}"><span class="ts">${ts}</span><span class="mk">${mk}</span><span class="tx">${tx}</span></div>`;
 }
