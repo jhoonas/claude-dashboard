@@ -672,16 +672,19 @@ const byId = id => S.data?.sessions.find(s => s.id === id);
 // A session that stops working, or opens a permission prompt / question, while you look elsewhere gets a Windows
 // notification (while this window is open), a count in the window title, and a bold status word in the list.
 const lookingAt = id => (S.active === id || S.split.includes(id)) && document.hasFocus() && !document.hidden;
+// "done" only when Claude wrote something while it was busy. A recap, or a compaction while idle, makes a chat busy
+// too but writes no message from Claude, so it stays quiet.
 function watchSessions(d) {
   const first = S.prev === null, next = new Map();
   for (const s of d.sessions) {
     if (!s.running || s.pseudo) continue;
-    const cur = { busy: s.running.status === 'busy', needs: s.running.waitingFor || null };
+    const p = first ? null : S.prev.get(s.id) || { busy: false, needs: null, replies: -1 };   // just started: can need you at once
+    const cur = { busy: s.running.status === 'busy', needs: s.running.waitingFor || null, replies: s.replies ?? 0 };
+    if (cur.busy) cur.replies = p ? p.replies : -1;          // busy: keep the count from before it started (unknown: -1)
     next.set(s.id, cur);
     if (first) continue;                                     // what's already true when the page opens isn't news
-    const p = S.prev.get(s.id) || { busy: false, needs: null };   // just started: can still need you right away
     if (cur.needs && !p.needs) tellUser(s, 'needs');
-    else if (p.busy && !cur.busy && !cur.needs) tellUser(s, 'done');
+    else if (p.busy && !cur.busy && !cur.needs && (s.replies === undefined || s.replies > p.replies)) tellUser(s, 'done');
   }
   S.prev = next;
   for (const id of [...S.unseen]) if (!next.has(id)) S.unseen.delete(id);    // it ended: nothing left to answer

@@ -113,6 +113,7 @@ def new_entry() -> dict:
         'cwd': None, 'entrypoint': None, 'created': None, 'branch': None,
         'aiTitle': None, 'customTitle': None, 'lastPromptRec': None,
         'firstPrompt': None, 'lastPrompt': None, 'lastPromptAt': None, 'prompts': 0,
+        'replies': 0,                                  # Claude's messages in the main conversation (not helpers')
     }
 
 
@@ -150,6 +151,12 @@ def process_line(line: bytes, e: dict) -> None:
         if d and d.get('cwd'):
             e['cwd'] = d['cwd']
             e['entrypoint'] = d.get('entrypoint')
+
+    if b'"type":"assistant"' in line and b'"isSidechain":true' not in line:
+        # Counted so the page can tell real work from a recap or an idle compaction: those make a chat busy too,
+        # but write no message from Claude.
+        e['replies'] = e.get('replies', 0) + 1
+        return
 
     if HUMAN_MARK in line:
         d = _loads(line)
@@ -892,6 +899,7 @@ def build_payload() -> dict:
             'claudeTitle': pick_title(e, run)[0] if sid in names else None,
             'firstPrompt': e.get('firstPrompt'), 'lastPrompt': e.get('lastPrompt') or e.get('lastPromptRec'),
             'lastPromptAt': e.get('lastPromptAt'), 'prompts': e.get('prompts', 0),
+            'replies': e.get('replies', 0),
             'created': e.get('created'), 'lastActive': int(e.get('mtime', 0) * 1000),
             'branch': e.get('branch'), 'entrypoint': e.get('entrypoint'), 'size': e.get('size', 0),
             'running': ({'status': run.get('status'), 'pid': run.get('pid'), 'since': run.get('startedAt'),
