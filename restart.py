@@ -113,6 +113,11 @@ def main() -> None:
     alive = [t for t in terms if t['alive']]
     ids = [t['sid'] for t in alive if t['sid']]
     log(f'open in the app: {len(alive)} ({len(ids)} saved sessions to bring back)')
+    try:                                      # before closing anything: can this process run the programs it needs?
+        pid = server_pid()
+    except OSError as ex:
+        log(f'cannot run netstat/taskkill from here ({ex}); nothing was closed. Use settings > restart server')
+        return
 
     for t in alive:                           # gentle end first
         try:
@@ -127,16 +132,26 @@ def main() -> None:
                 return True
         log('sessions ended' if wait(all_ended, 15) else 'some sessions did not end in time; the server stop ends them')
 
-    pid = server_pid()
-    if pid:
-        # not /T: this script is itself a child of the server when started from the page
-        subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True, creationflags=NO_WINDOW)
-        log(f'stopped server pid {pid}')
-    for t in alive:                           # anything that ignored Ctrl+C goes with its own process tree
-        subprocess.run(['taskkill', '/PID', str(t['pid']), '/T', '/F'], capture_output=True, creationflags=NO_WINDOW)
+    def bring_back(why: str) -> None:         # the old server still runs: reopen the sessions there
+        log(why)
+        if ids:
+            try:
+                r = api('/api/resume', {'ids': ids, 'where': 'app'}, timeout=30)
+                log(f'reopened on the old server: {len(r["opened"])}')
+            except Exception as ex:
+                log(f'reopening failed too: {ex}')
+
+    try:
+        if pid:
+            # not /T: this script is itself a child of the server when started from the page
+            subprocess.run(['taskkill', '/PID', str(pid), '/F'], capture_output=True, creationflags=NO_WINDOW)
+            log(f'stopped server pid {pid}')
+        for t in alive:                       # anything that ignored Ctrl+C goes with its own process tree
+            subprocess.run(['taskkill', '/PID', str(t['pid']), '/T', '/F'], capture_output=True, creationflags=NO_WINDOW)
+    except OSError as ex:
+        return bring_back(f'could not stop the server ({ex})')
     if not wait(lambda: not port_open(), 15):
-        log(f'port {PORT} is still in use; giving up')
-        return
+        return bring_back(f'port {PORT} is still in use; the old server keeps running')
 
     start_server()
     if not wait(port_open, 30):
