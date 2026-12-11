@@ -110,6 +110,20 @@ A project is a named group of chats, from any folders, that know about each othe
   - `SendMessage` itself isn't limited to the project: Claude Code lets any local chat message any other.
   - Reading another chat's conversation is a file read outside the chat's own folder. In manual permission mode Claude asks you first.
 
+## The dog
+
+A small ASCII dog lives in a strip under the list. It walks, sits, naps (more at night), sniffs, digs, scratches,
+stretches, rolls over, chases its tail and butterflies, sneezes, yawns and now and then barks or howls. It never leaves
+its strip, lies still while you type, and stops when the window or the list is hidden.
+
+- **Click** it to pet it, **hold** for a belly rub, **drag** to carry it, **double-click** for a backflip, **right-click**
+  and it plays dead.
+- **Click the grass** for a treat (it gets full after five in ten minutes). **Double-click the grass** to throw a ball;
+  it fetches it back. Swipe the mouse across the grass and it chases the pointer.
+- It barks when a chat finishes, looks up with a "?" when one needs you, gets the zoomies for a new chat, digs when you
+  delete one, and greets you when you come back after a while.
+- **settings → a dog under the list** turns it off (kept per browser).
+
 ## Actions
 
 - **Double-click** a session (or press `Enter`) to open it. It opens a new terminal in the right folder and runs `claude --resume <id>`.

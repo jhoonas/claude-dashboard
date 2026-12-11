@@ -145,6 +145,23 @@ body.resizing .list.closing .splitter::after { background: var(--red); }
 .list-marks .tb { height: 22px; padding: 0 7px; }
 .list-foot { display: flex; align-items: center; gap: 16px; min-height: 28px; padding: 3px 12px; border-top: 1px solid var(--line); color: var(--dim); }
 .list-foot:empty { display: none; }
+
+/* the dog: a strip of its own under the list; it never leaves it */
+.yard { position: relative; flex: none; height: 48px; border-top: 1px solid var(--line); user-select: none; }
+.dog { position: absolute; left: 0; bottom: 3px; cursor: grab; touch-action: none; will-change: transform; }
+.dog:active { cursor: grabbing; }
+.dog pre { margin: 0; font: 11px/1.05 var(--mono); color: #c9a77c; white-space: pre; transform-origin: 50% 50%; }
+.dog.flip pre { animation: dog-flip .7s ease-in-out; }
+@keyframes dog-flip { 50% { translate: 0 -14px; } to { rotate: -360deg; } }
+.dog-fx, .dog-say, .dog-toy { position: absolute; pointer-events: none; font: 11px/1 var(--mono); white-space: nowrap; }
+.dog-fx { animation: dog-fx 1.5s ease-out forwards; }
+@keyframes dog-fx { from { opacity: 1; } to { opacity: 0; translate: var(--dx, 0) var(--dy, -22px); } }
+.dog-say { bottom: 37px; padding: 0 4px; line-height: 13px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--bg-2); color: var(--hi);
+  animation: dog-say 1.6s ease-out forwards; }
+@keyframes dog-say { 80% { opacity: 1; } to { opacity: 0; } }
+.dog-toy { bottom: 4px; color: var(--hi); transition: opacity .4s; }
+.fx-heart { color: var(--red); } .fx-z { color: var(--dim); } .fx-dirt { color: #8a6a48; } .fx-fly { color: var(--amber); }
+@media (prefers-reduced-motion: reduce) { .dog-fx { display: none; } .dog.flip pre { animation: none; } }
 .linkbtn { padding: 0; border: 0; background: none; color: var(--dim); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .linkbtn:hover { color: var(--hi); }
 .empty-note { padding: 14px 10px; color: var(--dim); }
@@ -444,6 +461,7 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
     <div class="list-body" id="list" role="listbox" tabindex="0" aria-label="Sessions"></div>
     <div class="list-marks" id="marks" hidden></div>
     <div class="list-foot" id="listFoot"></div>
+    <div class="yard" id="yard" aria-hidden="true" hidden></div>
     <div class="splitter" id="splitter" role="separator" aria-orientation="vertical" aria-controls="sessionList" aria-label="Session list width"
       tabindex="0" title="Drag to resize · drag to the left edge to hide · double-click for the default width"></div>
   </aside>
@@ -486,6 +504,7 @@ dialog.task { width: min(700px, calc(100vw - 24px)); }
     <div class="checks">
       <label title="A Windows notification when a session finishes or waits for your answer, while this window is open"><input type="checkbox" id="notifyBox"> notify me when claude is done or needs me</label>
       <label><input type="checkbox" id="wrapLines"> wrap long lines in the log</label>
+      <label title="A small dog that lives in a strip under the list. Kept in this browser"><input type="checkbox" id="dogBox"> a dog under the list</label>
       <label title="Runs the dashboard in the background after you sign in, so it can see which sessions a restart closed"><input type="checkbox" id="autostart"> start with windows</label>
       <label title="Needed for the taskbar pin: right-click the dashboard's taskbar button, then Pin to taskbar"><input type="checkbox" id="startMenu"> start menu &amp; taskbar shortcut</label>
     </div>
@@ -692,6 +711,7 @@ function watchSessions(d) {
 }
 function tellUser(s, kind) {
   if (lookingAt(s.id)) return;
+  DOG.event(kind);
   S.unseen.add(s.id);
   if (!S.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
   const a = s.running.activity || {};
@@ -2203,6 +2223,7 @@ async function deleteSessions(ids) {
   try {
     const r = await api('/api/delete', { ids });
     r.deleted.forEach(id => S.marked.delete(id));
+    if (r.deleted.length) DOG.event('delete');
     if (r.errors.length) say(r.errors.join(' · '), 'err');
     else say(one ? `moved "${one}" to the recycle bin` : `moved ${r.deleted.length} sessions to the recycle bin`);
     if (r.deleted.includes(S.active) && next) { S.active = next; lsSet('active', next); }
@@ -2674,6 +2695,7 @@ async function startTask(where) {
   try {
     const r = await api('/api/task', { cwds, prompt, where, attempts, when, ...opts, ...extra, project: scopeProject() });
     lsSet('taskDraft', '');
+    if (!r.schedule) DOG.event('new');
     taskDlg.close();
     const errs = r.errors?.length ? ' · ' + r.errors.join(' · ') : '';
     if (r.schedule) {
@@ -2835,6 +2857,7 @@ function openSettings() {
   $('#extraArgs').value = st.extraArgs || '';
   $('#wrapLines').checked = S.wrap;
   $('#notifyBox').checked = S.notify && 'Notification' in window && Notification.permission !== 'denied';
+  $('#dogBox').checked = DOG.on;
   fillWindowFields(st.window);
   $('#autostart').checked = S.data.autostart;
   $('#startMenu').checked = S.data.startMenu;
@@ -3093,6 +3116,310 @@ $('#winMode').addEventListener('change', e => {
 });
 ['#winW', '#winH'].forEach(id => $(id).addEventListener('change', () => { if (sizeTyped()) saveWindow('custom'); }));
 $('#winRecord').addEventListener('click', recordWindow);
+
+// ---------------- the dog: a pet that lives in the strip under the list ----------------
+// It never leaves its strip, takes no keyboard focus, lies still while you type, and stops when the window or the list
+// is hidden. Click: pet · hold: belly rub · drag: carry · double-click: backflip · right-click: play dead ·
+// click the grass: a treat · double-click the grass: throw a ball. It also hears the app: a finished chat, a chat that
+// needs you, a new chat, a deleted one, and you coming back after a while.
+const DOG = (() => {
+  const R = String.raw;
+  const ART = {                                 // facing left; facing right is the same art mirrored
+    stand: [R` U..U     / `, R` \_/\____/  `, R`   /\  /\   `],
+    blink: [R` U--U     / `, R` \_/\____/  `, R`   /\  /\   `],
+    walk1: [R` U..U     / `, R` \_/\____/  `, R`   |\  |\   `],
+    walk2: [R` U..U     / `, R` \_/\____/  `, R`   /|  /|   `],
+    wag: [R` U..U       `, R` \_/\____/~ `, R`   /\  /\   `],
+    happy: [R` U^^U     / `, R` \_/\____/  `, R`   /\  /\   `],
+    happyWag: [R` U^^U       `, R` \_/\____/~ `, R`   /\  /\   `],
+    surprised: [R` UooU     / `, R` \_/\____/  `, R`   /\  /\   `],
+    sit: [R` U..U       `, R` \_/\__     `, R`   (___)_/  `],
+    sitWag: [R` U..U       `, R` \_/\__     `, R`   (___)_~  `],
+    sitBlink: [R` U--U       `, R` \_/\__     `, R`   (___)_/  `],
+    lie: [R`            `, R` U..U____   `, R` /_/_____)~ `],
+    sleep: [R`            `, R` U--U____   `, R` /_/_____)~ `],
+    bark: [R` UooU     / `, R` \o/\____/  `, R`   /\  /\   `],
+    carry1: [R` U..U     / `, R` \o/\____/  `, R`   |\  |\   `],
+    carry2: [R` U..U     / `, R` \o/\____/  `, R`   /|  /|   `],
+    yawn: [R` U--U     / `, R` \O/\____/  `, R`   /\  /\   `],
+    sniff1: [R`          / `, R` ___/\___/  `, R` U..U  /\   `],
+    sniff2: [R`          / `, R` ___/\___/  `, R` U..U  |\   `],
+    dig1: [R`          / `, R` ___/\___/  `, R` U..U/\/\   `],
+    dig2: [R`          / `, R` ___/\___/  `, R` U..U\/\/   `],
+    scratch1: [R` U..U       `, R` \_/\__     `, R`   (___)\/  `],
+    scratch2: [R` U..U       `, R` \_/\__     `, R`   (___)/\  `],
+    bow: [R`          / `, R` U..U____/  `, R` /_/  /\    `],
+    jump: [R` UooU     / `, R` \_/\____/  `, R`   ''  ''   `],
+    held: [R` UooU       `, R` \_/\____/~ `, R`   ||  ||   `],
+    dead: [R` UxxU     / `, R` \_/\____/  `, R`   /\  /\   `],
+    belly1: [R` U^^U     / `, R` \_/\____/  `, R`   /\  /\   `],
+    belly2: [R` U^^U     / `, R` \_/\____/  `, R`   |\  |\   `],
+  };
+  const yard = $('#yard');
+  const el = document.createElement('div'), pre = document.createElement('pre');
+  el.className = 'dog';
+  el.title = 'click: pet · hold: belly rub · drag: carry · double-click: backflip · right-click: play dead\n'
+    + 'click the grass: a treat · double-click the grass: throw a ball';
+  el.appendChild(pre); yard.appendChild(el);
+  const mem = Object.assign({ on: true, pets: 0, treats: [] }, ls('dog', {}));
+  const keep = () => lsSet('dog', mem);
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const rnd = (a, b) => a + Math.random() * (b - a), pick = a => a[Math.floor(Math.random() * a.length)];
+  let x = 30, dir = -1, hop = 0, flipY = false, act = null, timer = null;
+  let lastKey = 0, away = 0, ptr = null, ball = null, bone = null, fly = null;
+  const width = () => yard.clientWidth, dogW = () => el.offsetWidth || 84;
+  const clampX = v => Math.max(0, Math.min(width() - dogW(), v));
+  const typing = () => Date.now() - lastKey < 8000;
+  const mid = () => x + dogW() / 2;
+
+  function draw(frame) {
+    const txt = (ART[frame] || ART.stand).join('\n');
+    if (pre.textContent !== txt) pre.textContent = txt;
+    el.style.transform = `translate(${Math.round(x)}px, ${-Math.round(hop)}px)`;
+    pre.style.transform = `scale(${dir > 0 ? -1 : 1}, ${flipY ? -1 : 1})`;
+  }
+  function say(text) {                             // a short bubble over its head
+    if (typing() && act?.name !== 'pet') return;
+    yard.querySelectorAll('.dog-say').forEach(b => b.remove());
+    const b = document.createElement('span');
+    b.className = 'dog-say'; b.textContent = text;
+    yard.appendChild(b);
+    b.style.left = Math.max(0, Math.min(width() - b.offsetWidth, mid() - b.offsetWidth / 2)) + 'px';
+    setTimeout(() => b.remove(), 1700);
+  }
+  function fx(text, cls, at, dx = 0, dy = -22, bottom = 26) {   // hearts, z's, dirt, crumbs: float off and fade
+    if (reduce) return;
+    const p = document.createElement('span');
+    p.className = 'dog-fx ' + cls; p.textContent = text;
+    p.style.left = at + 'px'; p.style.bottom = bottom + 'px';
+    p.style.setProperty('--dx', dx + 'px'); p.style.setProperty('--dy', dy + 'px');
+    yard.appendChild(p);
+    setTimeout(() => p.remove(), 1600);
+  }
+  const head = () => dir < 0 ? x + 12 : x + dogW() - 18;      // where its face is, for hearts and barks
+  const tail = () => dir < 0 ? x + dogW() - 14 : x + 6;
+
+  function start(name, o = {}) {
+    flipY = false; hop = 0;
+    if (fly && name !== 'butterfly') { fly.el.remove(); fly = null; }
+    act = { name, t: 0, k: 0, ms: 3000, ...o };
+    if (o.say) say(o.say);
+  }
+  const cycle = (a, frames, every = 2) => frames[Math.floor(a.k / every) % frames.length];
+  function walkTo(a, to, speed, frames = ['walk1', 'walk2'], every = 2) {
+    to = clampX(to);
+    if (Math.abs(to - x) <= speed) { x = to; return null; }
+    dir = to > x ? 1 : -1;
+    x += dir * speed;
+    return cycle(a, frames, every);
+  }
+
+  // what it does: each returns the frame to draw; a.done ends it early
+  const ACTS = {
+    idle: a => { if (ptr != null) dir = ptr > mid() ? 1 : -1; return cycle(a, ['stand', 'stand', 'stand', 'stand', 'stand', 'blink'], 4); },
+    walk: a => { a.to ??= rnd(0, width()); return walkTo(a, a.to, 1.4) || (a.done = true, 'stand'); },
+    zoomies: a => {
+      a.laps ??= 0; a.to ??= dir > 0 ? width() : 0;
+      const f = walkTo(a, a.to, 6, ['walk1', 'walk2'], 1);
+      if (!f) { a.laps++; a.to = a.to > 0 ? 0 : width(); if (a.laps >= (a.n || 3)) a.done = true; }
+      return f || 'surprised';
+    },
+    sit: a => cycle(a, ['sit', 'sit', 'sit', 'sit', 'sitBlink', 'sit', 'sit', 'sitWag', 'sit', 'sitWag'], 5),
+    lie: () => 'lie',
+    sleep: a => { if (a.k % 16 === 0) fx(pick(['z', 'Z', 'z']), 'fx-z', head(), rnd(-4, 8), -26, 22); return 'sleep'; },
+    wag: a => cycle(a, ['stand', 'wag'], 1),
+    happy: a => { if (a.k % 4 === 0) fx('♥', 'fx-heart', head() + rnd(-6, 6)); return cycle(a, ['happy', 'happyWag'], 1); },
+    sniff: a => { if (a.k === 3 && Math.random() < .5) say('*sniff*'); x = clampX(x + dir * .5); return cycle(a, ['sniff1', 'sniff2'], 3); },
+    dig: a => { if (a.k % 2 === 0) fx(pick(['.', ',', "'", '`']), 'fx-dirt', head(), dir * -rnd(12, 30), rnd(-14, -4), 4); return cycle(a, ['dig1', 'dig2'], 1); },
+    scratch: a => { if (a.k === 4) fx('·', 'fx-dirt', head(), rnd(-8, 8), -18, 30); return cycle(a, ['scratch1', 'scratch2'], 1); },
+    bow: a => a.t < 1300 ? 'bow' : cycle(a, ['stand', 'wag'], 1),
+    spin: a => { if (a.k % 2 === 0) dir = -dir; return cycle(a, ['walk1', 'walk2'], 1); },
+    jump: a => { hop = 12 * Math.sin(Math.PI * Math.min(1, a.t / a.ms)); return 'jump'; },
+    roll: a => { flipY = a.t < a.ms - 300; return flipY ? cycle(a, ['belly1', 'belly2'], 2) : 'stand'; },
+    yawn: a => a.t < 900 ? 'yawn' : 'blink',
+    sneeze: a => { hop = a.k < 3 ? 4 : 0; return a.k < 3 ? 'bark' : 'blink'; },
+    bark: a => cycle(a, ['bark', 'stand'], 2),
+    howl: () => 'sit',
+    look: a => { if (a.k % 8 === 0) dir = -dir; return cycle(a, ['stand', 'stand', 'blink'], 6); },
+    chase: a => ptr == null ? (a.done = true, 'wag') : walkTo(a, ptr - dogW() / 2, 3.2, ['walk1', 'walk2'], 1) || cycle(a, ['stand', 'wag'], 1),
+    pet: a => { if (a.k % 3 === 0) fx('♥', 'fx-heart', head() + rnd(-6, 6)); return cycle(a, ['happy', 'happyWag'], 1); },
+    belly: a => { flipY = true; if (a.k % 3 === 0) fx('♥', 'fx-heart', mid() + rnd(-12, 12), 0, -20, 16); return cycle(a, ['belly1', 'belly2'], 1); },
+    held: a => { hop = 8 + 2 * Math.sin(a.k / 2); return 'held'; },
+    land: a => { hop = Math.max(0, hop - 3); if (hop > 0) return 'held'; if (a.k > 4 && a.k < 12 && a.k % 2 === 0) dir = -dir; if (a.k === 5) say('*shake*'); return a.k < 12 ? 'stand' : 'wag'; },
+    dead: a => { flipY = a.t < a.ms - 200; if (!flipY) { a.next = ['jump', { ms: 600, say: 'ta-da!' }]; } return flipY ? 'dead' : 'stand'; },
+    greet: a => { if (a.k % 4 === 0) fx('♥', 'fx-heart', head()); return a.t < 500 ? 'surprised' : walkTo(a, a.to ??= width() / 2 - dogW() / 2, 4, ['walk1', 'walk2'], 1) || cycle(a, ['happy', 'happyWag'], 1); },
+    butterfly: a => {                               // chases a butterfly that flutters along the strip, then off
+      if (!fly) { fly = toy('εїз', 'fx-fly'); fly.x = dir > 0 ? width() - 20 : 4; fly.vx = -dir * 1.2; }
+      fly.x += fly.vx + Math.sin(a.k / 3); if (fly.x < 2 || fly.x > width() - 24) fly.vx = -fly.vx;
+      const up = a.t > a.ms - 1200, fy = up ? 18 + (a.t - (a.ms - 1200)) / 30 : 18 + 8 * Math.sin(a.k / 2);
+      fly.el.style.left = fly.x + 'px'; fly.el.style.bottom = fy + 'px'; fly.el.style.opacity = up ? Math.max(0, 1 - (a.t - (a.ms - 1200)) / 1200) : 1;
+      if (up) return 'sit';
+      if (a.k % 10 === 0 && Math.random() < .4) { hop = 6; }
+      hop = Math.max(0, hop - 1.5);
+      return walkTo(a, fly.x - dogW() / 2, 2.6) || 'bark';
+    },
+    treat: a => {                                   // a bone you dropped: run, eat, be happy
+      if (!bone) return (a.done = true, 'stand');
+      if (bone.y > 0) { bone.y = Math.max(0, bone.y - 4); bone.el.style.bottom = 4 + bone.y + 'px'; }
+      if (!a.eating) {
+        const f = walkTo(a, bone.x - (dir > 0 ? dogW() - 14 : 2), 3.5, ['walk1', 'walk2'], 1);
+        if (f) return f;
+        a.eating = a.k; say('*crunch*');
+      }
+      const k = a.k - a.eating;
+      if (k % 2 === 0) fx(pick(['.', '·', ',']), 'fx-dirt', head(), rnd(-10, 10), -10, 6);
+      if (k === 14) { bone.el.remove(); bone = null; a.next = ['happy', { ms: 1800 }]; a.done = true; }
+      return cycle(a, ['sniff1', 'sniff2'], 1);
+    },
+    fetch: a => {                                   // a thrown ball: chase it, bring it back to where you threw it
+      if (!ball) return (a.done = true, 'stand');
+      if (!a.has) {
+        ball.x += ball.vx; ball.vx *= .93;
+        if (ball.x < 0 || ball.x > width() - 8) { ball.vx = -ball.vx; ball.x = Math.max(0, Math.min(width() - 8, ball.x)); }
+        ball.el.style.left = ball.x + 'px';
+        const f = walkTo(a, ball.x - (dir > 0 ? dogW() - 16 : 4), 4.5, ['walk1', 'walk2'], 1);
+        if (f || Math.abs(ball.vx) > .6) return f || 'surprised';
+        a.has = true; ball.el.style.opacity = 0;
+      }
+      const f = walkTo(a, a.home - dogW() / 2, 3, ['carry1', 'carry2'], 1);
+      if (f) return f;
+      ball.x = head(); ball.el.style.left = ball.x + 'px'; ball.el.style.opacity = 1;
+      ball.idle = Date.now();
+      a.next = ['sit', { ms: 4000, say: pick(['again?', '!', 'woof!']) }]; a.done = true;
+      return 'stand';
+    },
+  };
+  function toy(text, cls = '') {
+    const t = { el: document.createElement('span'), x: 0, y: 0 };
+    t.el.className = 'dog-toy ' + cls; t.el.textContent = text;
+    yard.appendChild(t.el);
+    return t;
+  }
+
+  function choose() {                               // the next thing to do, by mood and time of day
+    if (act?.next) return start(...act.next);
+    if (fly) { fly.el.remove(); fly = null; }
+    if (ball && Date.now() - ball.idle > 20000) { ball.el.remove(); ball = null; }
+    if (typing()) return start('lie', { ms: 3000 });
+    const h = new Date().getHours(), night = h >= 22 || h < 6, morning = h >= 6 && h < 9;
+    const table = reduce ? [['idle', 10], ['sit', 8], ['lie', 8], ['sleep', 10]] : [
+      ['idle', 14], ['walk', 20], ['sit', 8], ['lie', 6], ['sleep', night ? 40 : 4], ['wag', 5], ['sniff', 7], ['dig', 2.5],
+      ['scratch', 3], ['bow', morning ? 6 : 2.5], ['spin', 2], ['jump', 1.5], ['roll', 2], ['yawn', night ? 6 : 2], ['sneeze', 1],
+      ['bark', 1], ['zoomies', night ? 0 : 1.2], ['butterfly', night ? 0 : 1.5], ['howl', night ? 2 : 0], ['look', 4]];
+    let r = Math.random() * table.reduce((s, [, w]) => s + w, 0), name = 'idle';
+    for (const [n, w] of table) { if ((r -= w) < 0) { name = n; break; } }
+    const ms = { idle: rnd(2000, 5000), sit: rnd(3000, 9000), lie: rnd(4000, 10000), sleep: rnd(12000, 40000), wag: rnd(1500, 3000),
+      sniff: rnd(2000, 4500), dig: rnd(2500, 4000), scratch: rnd(1500, 2500), bow: 2200, spin: rnd(1500, 2500), jump: 700, roll: 2200,
+      yawn: 1400, sneeze: 800, bark: 1000, howl: 2600, look: 2400, butterfly: 7000, zoomies: 20000, walk: 30000 }[name];
+    const words = { bark: pick(['woof!', 'arf!', 'wuf!']), sneeze: 'achoo!', yawn: '*yawn*', howl: 'awoo~', zoomies: '!' };
+    start(name, { ms, say: words[name] });
+  }
+
+  function tick() {
+    if (!mem.on || document.hidden || !yard.offsetWidth) return;
+    if (!act) choose();
+    const a = act;
+    if (typing() && ['walk', 'zoomies', 'spin', 'butterfly', 'jump', 'look', 'sniff', 'dig'].includes(a.name)) start('lie', { ms: 3000 });
+    const f = ACTS[act.name](act);
+    act.t += 100; act.k++;
+    x = clampX(x);
+    draw(f);
+    if (act.done || act.t >= act.ms) choose();
+  }
+
+  // you
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    const sx = e.clientX, x0 = x;
+    let moved = false;
+    const hold = setTimeout(() => { if (!moved) start('belly', { ms: 1e9 }); }, 600);
+    const mv = ev => {
+      if (!moved && Math.abs(ev.clientX - sx) > 4) { moved = true; clearTimeout(hold); start('held', { ms: 1e9 }); }
+      if (moved) x = clampX(x0 + ev.clientX - sx);
+    };
+    const up = () => {
+      clearTimeout(hold);
+      el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+      if (moved) return start('land', { ms: 2600 });
+      if (act?.name === 'belly') return start('wag', { ms: 1500 });
+      mem.pets++; keep();
+      start('pet', { ms: 2000, say: mem.pets % 25 === 0 ? `${mem.pets} pets!` : null });
+    };
+    el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  });
+  el.addEventListener('dblclick', e => { e.stopPropagation(); el.classList.remove('flip'); void el.offsetWidth; el.classList.add('flip'); start('happy', { ms: 1200 }); });
+  el.addEventListener('animationend', () => el.classList.remove('flip'));
+  el.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); start('dead', { ms: 3200 }); });
+  const yardX = e => e.clientX - yard.getBoundingClientRect().left;
+  let clickT = null;
+  yard.addEventListener('click', e => {             // the grass: a treat (a double-click throws a ball instead)
+    if (e.target.closest('.dog')) return;
+    const at = yardX(e);
+    clearTimeout(clickT);
+    clickT = setTimeout(() => {
+      const now = Date.now();
+      mem.treats = mem.treats.filter(t => now - t < 600000);
+      if (bone) bone.el.remove();
+      bone = toy('o=o'); bone.x = Math.max(0, Math.min(width() - 20, at - 10)); bone.y = 22;
+      bone.el.style.left = bone.x + 'px'; bone.el.style.bottom = 4 + bone.y + 'px';
+      if (mem.treats.length >= 5) {                 // five in ten minutes: full
+        start('sniff', { ms: 1600, say: '*full*' });
+        const b = bone; setTimeout(() => { if (bone === b) { b.el.style.opacity = 0; setTimeout(() => b.el.remove(), 400); bone = null; } }, 6000);
+        return;
+      }
+      mem.treats.push(now); keep();
+      start('treat', { ms: 20000, say: act?.name === 'sleep' ? '!' : null });
+    }, 260);
+  });
+  yard.addEventListener('dblclick', e => {
+    if (e.target.closest('.dog')) return;
+    clearTimeout(clickT);
+    const at = yardX(e);
+    if (!ball) ball = toy('o');
+    ball.x = Math.max(0, Math.min(width() - 8, at)); ball.vx = (at > width() / 2 ? -1 : 1) * rnd(6, 11); ball.idle = Date.now();
+    ball.el.style.left = ball.x + 'px'; ball.el.style.opacity = 1;
+    start('fetch', { ms: 30000, home: at, say: act?.name === 'sleep' ? '!' : null });
+  });
+  let lastMove = { x: 0, t: 0 };
+  yard.addEventListener('pointermove', e => {       // a quick swipe across the grass: it chases the pointer
+    ptr = yardX(e);
+    const now = performance.now(), fast = Math.abs(ptr - lastMove.x) > 25 && now - lastMove.t < 120;
+    lastMove = { x: ptr, t: now };
+    if (fast && !typing() && ['idle', 'sit', 'wag', 'look', 'walk', 'lie'].includes(act?.name)) start('chase', { ms: 3500 });
+  });
+  yard.addEventListener('pointerleave', () => { ptr = null; });
+  document.addEventListener('keydown', () => { lastKey = Date.now(); }, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { away = Date.now(); return; }
+    if (away && Date.now() - away > 10 * 60000 && mem.on && !typing()) start('greet', { ms: 3500, say: pick(['!', 'woof!', 'you\'re back!']) });
+    away = 0;
+  });
+
+  function setOn(on) {
+    mem.on = on; keep();
+    yard.hidden = !on;
+    clearInterval(timer); timer = null;
+    if (!on) return;
+    timer = setInterval(tick, 100);
+    x = clampX(x);
+  }
+  setOn(mem.on);
+  return {
+    get on() { return mem.on; },
+    get state() { return { act: act?.name, x: Math.round(x), dir, flipY, ball: !!ball, bone: !!bone }; },   // for tests
+    setOn,
+    event(kind) {                                   // things that happen in the app
+      if (!mem.on || typing()) return;
+      if (kind === 'done') start('bark', { ms: 1200, say: pick(['woof!', 'done!', 'arf!']) });
+      else if (kind === 'needs') start('sit', { ms: 4000, say: '?' });
+      else if (kind === 'new') start('zoomies', { ms: 6000, n: 2, say: '!' });
+      else if (kind === 'delete') start('dig', { ms: 3000, say: '*dig dig*' });
+    },
+  };
+})();
+$('#dogBox').addEventListener('change', e => DOG.setOn(e.target.checked));
 
 // ---------------- go ----------------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
