@@ -121,6 +121,9 @@ body.resizing .list.closing .splitter::after { background: var(--red); }
 .prow:hover { background: var(--bg-1); }
 .prow .pname { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prow .n { padding-right: 0; }
+.prow .n .sq { display: inline-block; margin-right: 8px; vertical-align: 1px; }
+.prow.unseen .n { font-weight: 700; color: var(--hi); }
+.prow.drop-on { background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--green); }
 .item[data-under] { padding-left: 24px; }                 /* a project's chats, under it */
 .item { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; column-gap: 10px; align-items: center;
   padding: 4px 12px; cursor: pointer; }
@@ -850,10 +853,11 @@ function groups() {
   const underProject = s => !!s.project && projects.some(p => p.id === s.project);
   if (!S.showHidden) {
     const busyFirst = s => s.running.status === 'busy' ? 0 : 1;
-    const running = all.filter(s => s.running).sort((a, b) => busyFirst(a) - busyFirst(b) || b.lastActive - a.lastActive);
+    // "open" holds the loose chats; an open chat in a project is listed under its project only
+    const running = all.filter(s => s.running && !underProject(s)).sort((a, b) => busyFirst(a) - busyFirst(b) || b.lastActive - a.lastActive);
     const closed = all.filter(s => !s.running && s.closedAt && !s.hidden).sort((a, b) => b.closedAt - a.closedAt);
     if (running.length) out.push({ key: 'running', label: 'open', items: running });
-    // all of a project's chats; the open ones also stay under "open"
+    // all of a project's chats, open ones first
     const pgs = projects.map(p => ({ key: 'proj:' + p.id, label: p.name, project: p.id, fold: true, title: p.instructions || '',
       items: all.filter(s => s.project === p.id && (s.running || (eligible(s) && !s.hidden)))
         .sort((a, b) => !!b.running - !!a.running || b.lastActive - a.lastActive) }))
@@ -945,12 +949,18 @@ function renderList() {
   }
   const scoped = folderScoped(), shown = new Set();
   const row = (s, under) => { const copy = shown.has(s.id); shown.add(s.id); return itemHTML(s, scoped, under, copy); };   // a 2nd row: a copy
+  // a project row says when one of its chats needs you (amber) or is working (green), so a folded project hides nothing urgent
+  const projMark = g => {
+    const sts = g.items.filter(s => s.running).map(state), key = sts.some(t => t.key === 'wait') ? 'wait' : sts.length ? 'run' : null;
+    const words = [...new Set(sts.map(t => t.word))].map(w => `${sts.filter(t => t.word === w).length} ${w}`).join(' · ');
+    return key ? `<span class="sq sq--${key}" title="${esc(words)}"></span>` : '';
+  };
   el.innerHTML = gs.map(g => g.section
     ? `<div class="grp grp--sec"><span class="lbl">${esc(g.label)}</span><span class="grow"></span>
         <button class="tb tb--bare" data-act="new-project" title="New project">+</button></div>`
     : g.project
-    ? `<div class="prow" data-fold="${esc(g.key)}" data-proj="${g.project}" role="button" aria-expanded="${isOpen(g)}"
-        title="${esc(g.title || 'right-click to edit')}"><span class="caret">›</span><span class="pname">${esc(g.label)}</span><span class="n">${g.items.length}</span></div>
+    ? `<div class="prow ${g.items.some(s => S.unseen.has(s.id)) ? 'unseen' : ''}" data-fold="${esc(g.key)}" data-proj="${g.project}" role="button" aria-expanded="${isOpen(g)}"
+        title="${esc(g.title || 'right-click to edit')}"><span class="caret">›</span><span class="pname">${esc(g.label)}</span><span class="n">${projMark(g)}${g.items.length}</span></div>
       ${isOpen(g) ? g.items.map(s => row(s, true)).join('') : ''}`
     : g.fold
     ? `<div class="grp grp--fold" data-fold="${esc(g.key)}" role="button" aria-expanded="${isOpen(g)}"><span class="caret">›</span>
@@ -1511,14 +1521,52 @@ $('#list').addEventListener('dragstart', e => {
   if (!it) return;
   dragSid = it.dataset.id;
   e.dataTransfer.setData('application/x-claude-session', dragSid);
-  e.dataTransfer.effectAllowed = 'copy';
+  e.dataTransfer.effectAllowed = 'copyMove';
 });
 const endDrag = () => {
   dragSid = null;
   $('#panes').classList.remove('drop-on');
-  document.querySelectorAll('.add-x.drop-on').forEach(x => x.classList.remove('drop-on'));
+  document.querySelectorAll('.add-x.drop-on, .prow.drop-on').forEach(x => x.classList.remove('drop-on'));
 };
 $('#list').addEventListener('dragend', endDrag);
+
+// dropping chats on a project (its row or one of its chats) moves them into it; a marked chat brings the other marked ones
+const dragIds = () => S.marked.has(dragSid) && S.marked.size > 1 ? [...S.marked] : [dragSid];
+function dropProject(e) {
+  if (!dragSid) return null;
+  const at = e.target.closest?.('.prow, .item[data-under]');
+  const pid = at?.dataset.proj || (at ? byId(at.dataset.id)?.project : null);
+  return pid && dragIds().some(id => byId(id) && !byId(id).attempt && byId(id).project !== pid) ? pid : null;
+}
+$('#list').addEventListener('dragover', e => {
+  const pid = dropProject(e), row = pid ? $(`#list .prow[data-proj="${CSS.escape(pid)}"]`) : null;
+  document.querySelectorAll('#list .prow.drop-on').forEach(x => { if (x !== row) x.classList.remove('drop-on'); });
+  if (!row) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+  row.classList.add('drop-on');
+});
+$('#list').addEventListener('dragleave', e => {
+  if (!$('#list').contains(e.relatedTarget)) document.querySelectorAll('#list .prow.drop-on').forEach(x => x.classList.remove('drop-on'));
+});
+$('#list').addEventListener('drop', e => {
+  const pid = dropProject(e), ids = dragIds();
+  endDrag();
+  if (!pid) return;
+  e.preventDefault();
+  moveToProject(ids, pid);
+});
+async function moveToProject(ids, pid) {
+  const p = projById(pid);
+  ids = ids.filter(id => byId(id) && !byId(id).attempt && byId(id).project !== pid);
+  if (!p || !ids.length) return;
+  try {
+    await api('/api/project', { action: 'set', ids, project: pid });
+    if (ids.length > 1) S.marked.clear();
+    S.openGroups.add('proj:' + pid); lsSet('openGroups', [...S.openGroups]);   // show where they went
+    say(`${ids.length > 1 ? ids.length + ' chats' : 'the chat'} moved to "${p.name}"`);
+    await load(true);
+  } catch (err) { say(err.message, 'err'); }
+}
 $('#panes').addEventListener('dragover', e => {
   if (!e.dataTransfer.types.includes('application/x-claude-session')) return;   // files go to the terminal instead
   e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
@@ -2027,7 +2075,12 @@ function setActive(id, scroll) {
   if (document.hasFocus()) markSeen(id);
   document.querySelectorAll('.item.is-active').forEach(el => { el.classList.remove('is-active'); el.setAttribute('aria-selected', 'false'); });
   document.querySelectorAll(`#list .item[data-id="${CSS.escape(id)}"]:not([id])`).forEach(c => c.classList.add('is-active'));   // its copy
-  const el = document.getElementById('it-' + id);
+  let el = document.getElementById('it-' + id);
+  const pid = byId(id)?.project;
+  if (!el && pid && projById(pid) && !S.showHidden && !scopeProject() && !S.openGroups.has('proj:' + pid)) {   // in a folded project: open it
+    S.openGroups.add('proj:' + pid); lsSet('openGroups', [...S.openGroups]);
+    renderList(); el = document.getElementById('it-' + id);
+  }
   if (el) {
     el.classList.add('is-active'); el.setAttribute('aria-selected', 'true');
     $('#list').setAttribute('aria-activedescendant', el.id);

@@ -46,9 +46,9 @@ This works by giving the shortcut the taskbar ID Edge uses for the dashboard win
 ## What it shows
 
 - **Session list** (left), in groups:
-  - **open**: running in a terminal. Green **running** = Claude is working, amber **ready** = Claude is done and it's your turn, amber **needs you** = a permission prompt or question is waiting for your answer.
+  - **open**: loose chats running in a terminal (open chats in a project are listed under their project). Green **running** = Claude is working, amber **ready** = Claude is done and it's your turn, amber **needs you** = a permission prompt or question is waiting for your answer.
     - Under each open session: what Claude is doing right now ("editing server.py", "running the tests"), or, when it's your turn, the start of its last reply.
-  - **projects**: one row per project (see [Projects](#projects)); click it to show its chats. Open ones are listed both here and under **open**. **+** makes a new project, right-click a project to edit it.
+  - **projects**: one row per project (see [Projects](#projects)); click it to show its chats, open ones first. A square on the row shows that one of them is working (green) or done or waiting for you (amber), and the count turns bold when one finished while you weren't looking. Drag chats onto a project to move them in. **+** makes a new project, right-click a project to edit it.
   - **closed**: closed, crashed or lost in a restart, shown in red. Use **reopen all** to bring them back.
   - Everything else: today, yesterday, last 7 days, then one group per month. These and the projects start folded; click one to open it (it stays open). While you search, everything that matches shows.
   - Each row shows the title, the folder, and the status (open sessions) or the time.
@@ -98,7 +98,7 @@ This works by giving the shortcut the taskbar ID Edge uses for the dashboard win
 A project is a named group of chats, from any folders, that know about each other.
 
 - **Make one:** folder picker → **+ new project…**. Give it a name and, if you like, instructions every chat in it gets (what the project is, how its chats work together).
-- **Add chats:** right-click a chat → **project…** and pick one (or make a new one there). Mark several first (Ctrl+click) to move them together. A chat is in one project at most; **leave project** takes it out.
+- **Add chats:** drag a chat onto a project (its row or one of its chats), or right-click a chat → **project…** and pick one (or make a new one there). Mark several first (Ctrl+click) to move them together. A chat is in one project at most; **leave project** takes it out.
 - **Work in it:** pick the project in the folder picker. The list shows its chats, and **+ new task** (or `n`, or a "+" strip) starts new chats in it. A fork of a project chat joins the same project, and so does the session `/clear` starts.
 - **What each chat knows:** on its next prompt, Claude gets a short note: the other chats in the project (title, folder, running or closed), where to read each one's conversation, the project instructions, and the **message name** of each running chat. It gets the note again only when something in it changes, and after `/compact` or `/clear`.
 - **Talking between chats:** the chats work as a team without being told to. When something you ask about was made by another chat, Claude looks it up in that chat's conversation. When its answer changes another chat's work (a correction, a review finding, a decision), it sends that chat a message itself and tells you which chat it told. When it needs something only another chat knows, it asks that chat. Messages go with Claude Code's own `SendMessage`, and the other chat can answer the same way. A closed chat can't get messages; Claude reads its conversation instead.
