@@ -3396,7 +3396,7 @@ const DOG = (() => {
     },
     ballplay: a => {                                // the ball you left: nudges it along and chases it
       if (!ball) return (a.done = true, 'stand');
-      ball.idle = Date.now();
+      ball.idle = Date.now(); ball.el.style.opacity = 1;     // a fetch cut short leaves it hidden in its mouth
       roll(ball);
       const f = walkTo(a, ball.x - (dir > 0 ? dogW() - 16 : 4), 3.5, ['walk1', 'walk2'], 1);
       if (f || Math.abs(ball.vx) > .4) return f || 'stand';
@@ -3479,7 +3479,7 @@ const DOG = (() => {
       tailchase: 2400, dizzy: 2400, stretch: 2800, paw: 2600, pounce: 3600, dream: rnd(10000, 30000), hiccup: 3000, ballplay: 30000,
       unbury: 20000 }[name] || 3000;
     const words = { bark: pick(['woof!', 'arf!', 'wuf!']), sneeze: 'achoo!', yawn: '*yawn*', howl: 'awoo~', zoomies: '!' };
-    const wake = Math.random() < .5 ? ['stretch', { ms: 2800 }] : null;            // half the time it stretches after a nap
+    const wake = !reduce && Math.random() < .5 ? ['stretch', { ms: 2800 }] : null;  // half the time it stretches after a nap
     const then = { tailchase: ['dizzy', { ms: 2400 }], sleep: wake, dream: wake }[name];
     start(name, { ms, say: words[name], next: then });
   }
@@ -3489,7 +3489,7 @@ const DOG = (() => {
     if (!act) choose();
     const a = act;
     if (typing() && ['walk', 'zoomies', 'spin', 'butterfly', 'jump', 'look', 'sniff', 'dig', 'tailchase', 'dizzy', 'pounce', 'hiccup', 'ballplay',
-      'unbury'].includes(a.name)) start('lie', { ms: 3000 });
+      'unbury', 'stretch'].includes(a.name)) start('lie', { ms: 3000 });
     const f = ACTS[act.name](act);
     act.t += 100; act.k++;
     x = clampX(x);
