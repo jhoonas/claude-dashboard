@@ -112,14 +112,16 @@ A project is a named group of chats, from any folders, that know about each othe
 
 ## The dog
 
-A small ASCII dog lives in a strip under the list. It walks, sits, naps (more at night), sniffs, digs, scratches,
-stretches, rolls over, chases its tail and butterflies, sneezes, yawns and now and then barks or howls. It never leaves
-its strip, lies still while you type, and stops when the window or the list is hidden.
+A small ASCII dog lives in a strip under the list. It walks, sits, naps and dreams (more at night), sniffs, digs,
+scratches, stretches, rolls over, gives a paw, pounces on things in the grass, chases its tail until it's dizzy, chases
+butterflies, sneezes, hiccups, yawns and now and then barks, or howls at the moon at night. It never leaves its strip,
+lies still while you type, and stops when the window or the list is hidden.
 
-- **Click** it to pet it, **hold** for a belly rub, **drag** to carry it, **double-click** for a backflip, **right-click**
-  and it plays dead.
-- **Click the grass** for a treat (it gets full after five in ten minutes). **Double-click the grass** to throw a ball;
-  it fetches it back. Swipe the mouse across the grass and it chases the pointer.
+- **Click** it to pet it (if it's sitting, it gives you a paw), **hold** for a belly rub, **drag** to carry it,
+  **double-click** for a backflip, **right-click** and it plays dead.
+- **Click the grass** for a treat. After five in ten minutes it's full and buries the next one, then digs it up and eats
+  it some time later. **Double-click the grass** to throw a ball; it fetches it back and sometimes plays with it on its
+  own afterwards. Swipe the mouse across the grass and it chases the pointer.
 - It barks when a chat finishes, looks up with a "?" when one needs you, gets the zoomies for a new chat, digs when you
   delete one, and greets you when you come back after a while.
 - **settings → a dog under the list** turns it off (kept per browser).

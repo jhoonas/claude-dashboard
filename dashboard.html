@@ -3172,9 +3172,9 @@ $('#winRecord').addEventListener('click', recordWindow);
 
 // ---------------- the dog: a pet that lives in the strip under the list ----------------
 // It never leaves its strip, takes no keyboard focus, lies still while you type, and stops when the window or the list
-// is hidden. Click: pet · hold: belly rub · drag: carry · double-click: backflip · right-click: play dead ·
-// click the grass: a treat · double-click the grass: throw a ball. It also hears the app: a finished chat, a chat that
-// needs you, a new chat, a deleted one, and you coming back after a while.
+// is hidden. Click: pet (a paw if it sits) · hold: belly rub · drag: carry · double-click: backflip · right-click: play
+// dead · click the grass: a treat (when full it buries it, and digs it up later) · double-click the grass: throw a ball.
+// It also hears the app: a finished chat, a chat that needs you, a new chat, a deleted one, and you coming back after a while.
 const DOG = (() => {
   const R = String.raw;
   const ART = {                                 // facing left; facing right is the same art mirrored
@@ -3207,6 +3207,13 @@ const DOG = (() => {
     dead: [R` UxxU     / `, R` \_/\____/  `, R`   /\  /\   `],
     belly1: [R` U^^U     / `, R` \_/\____/  `, R`   /\  /\   `],
     belly2: [R` U^^U     / `, R` \_/\____/  `, R`   |\  |\   `],
+    dizzy: [R` U@@U     / `, R` \_/\____/  `, R`   /\  /\   `],
+    stretch: [R` U..U       `, R` \_/\_____~ `, R`   /\     \_`],
+    crouch: [R`          ~ `, R` U..U____/  `, R` /_/  /\    `],
+    leap: [R` UooU       `, R` \_/\____/~ `, R`  //    \\  `],
+    pawUp: [R` U..U       `, R` \_/\__     `, R`  _/(__)_/  `],
+    pawHi: [R` U^^U       `, R` \_/\__     `, R`  '/(__)_/  `],
+    twitch: [R`            `, R` U--U____   `, R` /_\_____)- `],
   };
   const yard = $('#yard');
   const el = document.createElement('div'), pre = document.createElement('pre');
@@ -3253,6 +3260,7 @@ const DOG = (() => {
   const tail = () => dir < 0 ? x + dogW() - 14 : x + 6;
 
   function start(name, o = {}) {
+    act?.end?.();                                  // an act's own props (the moon) go with it
     flipY = false; hop = 0;
     if (fly && name !== 'butterfly') { fly.el.remove(); fly = null; }
     act = { name, t: 0, k: 0, ms: 3000, ...o };
@@ -3292,7 +3300,15 @@ const DOG = (() => {
     yawn: a => a.t < 900 ? 'yawn' : 'blink',
     sneeze: a => { hop = a.k < 3 ? 4 : 0; return a.k < 3 ? 'bark' : 'blink'; },
     bark: a => cycle(a, ['bark', 'stand'], 2),
-    howl: () => 'sit',
+    howl: a => {                                   // at night, at a moon in the corner
+      if (!a.end) {                                 // in the far corner, and it turns to face it
+        const m = toy('☾'), right = mid() < width() / 2;
+        m.el.style.left = (right ? width() - 16 : 6) + 'px'; m.el.style.bottom = '33px';
+        a.end = () => m.el.remove(); dir = right ? 1 : -1;
+      }
+      if (a.k === 14) say('awoo~');
+      return 'sit';
+    },
     look: a => { if (a.k % 8 === 0) dir = -dir; return cycle(a, ['stand', 'stand', 'blink'], 6); },
     chase: a => ptr == null ? (a.done = true, 'wag') : walkTo(a, ptr - dogW() / 2, 3.2, ['walk1', 'walk2'], 1) || cycle(a, ['stand', 'wag'], 1),
     pet: a => { if (a.k % 3 === 0) fx('♥', 'fx-heart', head() + rnd(-6, 6)); return cycle(a, ['happy', 'happyWag'], 1); },
@@ -3327,9 +3343,7 @@ const DOG = (() => {
     fetch: a => {                                   // a thrown ball: chase it, bring it back to where you threw it
       if (!ball) return (a.done = true, 'stand');
       if (!a.has) {
-        ball.x += ball.vx; ball.vx *= .93;
-        if (ball.x < 0 || ball.x > width() - 8) { ball.vx = -ball.vx; ball.x = Math.max(0, Math.min(width() - 8, ball.x)); }
-        ball.el.style.left = ball.x + 'px';
+        roll(ball);
         const f = walkTo(a, ball.x - (dir > 0 ? dogW() - 16 : 4), 4.5, ['walk1', 'walk2'], 1);
         if (f || Math.abs(ball.vx) > .6) return f || 'surprised';
         a.has = true; ball.el.style.opacity = 0;
@@ -3341,6 +3355,93 @@ const DOG = (() => {
       a.next = ['sit', { ms: 4000, say: pick(['again?', '!', 'woof!']) }]; a.done = true;
       return 'stand';
     },
+    tailchase: a => {                               // spins after its tail (then it is dizzy)
+      if (a.k % 2 === 0) dir = -dir;
+      hop = a.k % 4 === 1 ? 3 : 0;
+      if (a.k % 3 === 0) fx(pick(['~', '"', ',']), 'fx-dirt', tail(), rnd(-12, 12), rnd(-10, -4), 4);
+      return a.k % 4 < 2 ? 'walk1' : 'surprised';
+    },
+    dizzy: a => {
+      x += Math.sin(a.k / 2);
+      if (a.k % 5 === 0) fx('*', 'fx-fly', head() + rnd(-8, 8), rnd(-10, 10), -4, 36);     // stars over its head
+      return a.t > a.ms - 600 ? 'blink' : 'dizzy';
+    },
+    stretch: a => a.t < 900 ? 'bow' : a.t < 2000 ? 'stretch' : cycle(a, ['stand', 'wag'], 1),
+    paw: a => {                                     // sits and gives a paw (with hearts when you asked for it)
+      if (a.love && a.k % 3 === 0) fx('♥', 'fx-heart', head() + rnd(-6, 6));
+      return a.t < 300 ? 'sit' : cycle(a, ['pawUp', 'pawHi'], 3);
+    },
+    pounce: a => {                                  // something in the grass: crouch, wiggle, leap on it
+      if (a.k === 0) dir = mid() > width() / 2 ? -1 : 1;     // towards the side with room
+      if (a.t < 1500) { if (a.k % 4 === 0) x += a.k % 8 ? 1 : -1; return cycle(a, ['crouch', 'bow'], 2); }
+      if (a.t < 2100) { hop = 10 * Math.sin(Math.PI * (a.t - 1500) / 600); x += dir * 4; return 'leap'; }
+      hop = 0;
+      if (!a.landed) {
+        a.landed = true;
+        for (let i = 0; i < 4; i++) fx(pick(['"', ',', "'"]), 'fx-dirt', head(), rnd(-14, 14), rnd(-12, -4), 4);
+        if (Math.random() < .5) fx('·', 'fx-fly', head(), dir * 30, -24, 8);      // it got away
+      }
+      return cycle(a, ['sniff1', 'sniff2'], 2);
+    },
+    hiccup: a => {
+      if (a.k % 9 === 2) { hop = 4; say('hic!'); }
+      hop = Math.max(0, hop - 1);
+      return hop ? 'surprised' : 'stand';
+    },
+    dream: a => {                                   // asleep, paws paddling after something
+      if (a.k % 16 === 0) fx(pick(['z', 'Z']), 'fx-z', head(), rnd(-4, 8), -26, 22);
+      if (a.k % 40 === 20) fx(pick(['o=o', 'εїз', 'o']), 'fx-z', head() + 4, rnd(0, 10), -18, 26);
+      if (a.k % 40 === 30 && Math.random() < .4) say('*wuf*');
+      return a.k % 20 < 8 ? cycle(a, ['sleep', 'twitch'], 1) : 'sleep';
+    },
+    ballplay: a => {                                // the ball you left: nudges it along and chases it
+      if (!ball) return (a.done = true, 'stand');
+      ball.idle = Date.now();
+      roll(ball);
+      const f = walkTo(a, ball.x - (dir > 0 ? dogW() - 16 : 4), 3.5, ['walk1', 'walk2'], 1);
+      if (f || Math.abs(ball.vx) > .4) return f || 'stand';
+      a.nose = (a.nose || 0) + 1;
+      if (a.nose < 5) return 'sniff1';
+      a.nose = 0; a.n = (a.n || 0) + 1;
+      if (a.n > 3) { a.next = ['lie', { ms: 6000 }]; a.done = true; return 'stand'; }
+      ball.vx = dir * rnd(4, 7);
+      return 'sniff2';
+    },
+    bury: a => {                                    // full: buries the bone for later
+      if (!bone) return (a.done = true, 'stand');
+      if (bone.y > 0) { bone.y = Math.max(0, bone.y - 4); bone.el.style.bottom = 4 + bone.y + 'px'; }
+      if (a.dig == null) {
+        const f = walkTo(a, bone.x - (dir > 0 ? dogW() - 14 : 2), 2.5, ['walk1', 'walk2'], 1);
+        if (f) return f;
+        a.dig = a.k;
+      }
+      const k = a.k - a.dig;
+      if (k % 2 === 0) fx(pick(['.', ',', "'", '`']), 'fx-dirt', head(), dir * -rnd(12, 30), rnd(-14, -4), 4);
+      if (k === 8) bone.el.style.opacity = 0;
+      if (k >= 14) {
+        bone.el.remove(); bone = null;
+        mem.buried = Math.min(9, (mem.buried || 0) + 1); keep();
+        a.next = ['wag', { ms: 1500 }]; a.done = true;
+      }
+      return cycle(a, ['dig1', 'dig2'], 1);
+    },
+    unbury: a => {                                  // sniffs out a bone it buried, digs it up and eats it
+      if (a.dig == null) {
+        const f = walkTo(a, a.to ??= rnd(0, width()), 2, ['sniff1', 'sniff2'], 3);
+        if (f) return f;
+        a.dig = a.k;
+      }
+      const k = a.k - a.dig;
+      if (k % 2 === 0) fx(pick(['.', ',', "'", '`']), 'fx-dirt', head(), dir * -rnd(12, 30), rnd(-14, -4), 4);
+      if (k < 16) return cycle(a, ['dig1', 'dig2'], 1);
+      mem.buried = Math.max(0, (mem.buried || 0) - 1); keep();
+      if (bone) bone.el.remove();
+      const front = dir < 0 ? x - 22 : x + dogW() + 2, back = dir < 0 ? x + dogW() + 2 : x - 22;   // in front of its nose, or behind it at a wall
+      bone = toy('o=o'); bone.x = Math.max(0, Math.min(width() - 20, front >= 0 && front <= width() - 20 ? front : back));
+      bone.el.style.left = bone.x + 'px';
+      a.next = ['treat', { ms: 20000, say: 'found it!' }]; a.done = true;
+      return 'surprised';
+    },
   };
   function toy(text, cls = '') {
     const t = { el: document.createElement('span'), x: 0, y: 0 };
@@ -3348,31 +3449,47 @@ const DOG = (() => {
     yard.appendChild(t.el);
     return t;
   }
+  function roll(t) {                                // a rolling toy slows down and bounces off the ends
+    t.x += t.vx; t.vx *= .93;
+    if (t.x < 0 || t.x > width() - 8) { t.vx = -t.vx; t.x = Math.max(0, Math.min(width() - 8, t.x)); }
+    t.el.style.left = t.x + 'px';
+  }
 
   function choose() {                               // the next thing to do, by mood and time of day
     if (act?.next) return start(...act.next);
     if (fly) { fly.el.remove(); fly = null; }
     if (ball && Date.now() - ball.idle > 20000) { ball.el.remove(); ball = null; }
     if (typing()) return start('lie', { ms: 3000 });
+    if (bone) return start(bone.bury ? 'bury' : 'treat', { ms: 20000 });    // back to a bone it was kept from
     const h = new Date().getHours(), night = h >= 22 || h < 6, morning = h >= 6 && h < 9;
     const table = reduce ? [['idle', 10], ['sit', 8], ['lie', 8], ['sleep', 10]] : [
       ['idle', 14], ['walk', 20], ['sit', 8], ['lie', 6], ['sleep', night ? 40 : 4], ['wag', 5], ['sniff', 7], ['dig', 2.5],
       ['scratch', 3], ['bow', morning ? 6 : 2.5], ['spin', 2], ['jump', 1.5], ['roll', 2], ['yawn', night ? 6 : 2], ['sneeze', 1],
-      ['bark', 1], ['zoomies', night ? 0 : 1.2], ['butterfly', night ? 0 : 1.5], ['howl', night ? 2 : 0], ['look', 4]];
+      ['bark', 1], ['zoomies', night ? 0 : 1.2], ['butterfly', night ? 0 : 1.5], ['howl', night ? 2 : 0], ['look', 4],
+      ['tailchase', night ? 0 : 1.5], ['stretch', morning ? 6 : 2], ['paw', 2], ['pounce', night ? 0 : 2], ['dream', night ? 14 : 1.5],
+      ['hiccup', .8], ['ballplay', ball ? 12 : 0], ['unbury', mem.buried ? 2 : 0]];
     let r = Math.random() * table.reduce((s, [, w]) => s + w, 0), name = 'idle';
     for (const [n, w] of table) { if ((r -= w) < 0) { name = n; break; } }
+    begin(name);
+  }
+  function begin(name) {                            // one of its own things, for its usual time
     const ms = { idle: rnd(2000, 5000), sit: rnd(3000, 9000), lie: rnd(4000, 10000), sleep: rnd(12000, 40000), wag: rnd(1500, 3000),
       sniff: rnd(2000, 4500), dig: rnd(2500, 4000), scratch: rnd(1500, 2500), bow: 2200, spin: rnd(1500, 2500), jump: 700, roll: 2200,
-      yawn: 1400, sneeze: 800, bark: 1000, howl: 2600, look: 2400, butterfly: 7000, zoomies: 20000, walk: 30000 }[name];
+      yawn: 1400, sneeze: 800, bark: 1000, howl: 2600, look: 2400, butterfly: 7000, zoomies: 20000, walk: 30000,
+      tailchase: 2400, dizzy: 2400, stretch: 2800, paw: 2600, pounce: 3600, dream: rnd(10000, 30000), hiccup: 3000, ballplay: 30000,
+      unbury: 20000 }[name] || 3000;
     const words = { bark: pick(['woof!', 'arf!', 'wuf!']), sneeze: 'achoo!', yawn: '*yawn*', howl: 'awoo~', zoomies: '!' };
-    start(name, { ms, say: words[name] });
+    const wake = Math.random() < .5 ? ['stretch', { ms: 2800 }] : null;            // half the time it stretches after a nap
+    const then = { tailchase: ['dizzy', { ms: 2400 }], sleep: wake, dream: wake }[name];
+    start(name, { ms, say: words[name], next: then });
   }
 
   function tick() {
     if (!mem.on || document.hidden || !yard.offsetWidth) return;
     if (!act) choose();
     const a = act;
-    if (typing() && ['walk', 'zoomies', 'spin', 'butterfly', 'jump', 'look', 'sniff', 'dig'].includes(a.name)) start('lie', { ms: 3000 });
+    if (typing() && ['walk', 'zoomies', 'spin', 'butterfly', 'jump', 'look', 'sniff', 'dig', 'tailchase', 'dizzy', 'pounce', 'hiccup', 'ballplay',
+      'unbury'].includes(a.name)) start('lie', { ms: 3000 });
     const f = ACTS[act.name](act);
     act.t += 100; act.k++;
     x = clampX(x);
@@ -3398,7 +3515,8 @@ const DOG = (() => {
       if (moved) return start('land', { ms: 2600 });
       if (act?.name === 'belly') return start('wag', { ms: 1500 });
       mem.pets++; keep();
-      start('pet', { ms: 2000, say: mem.pets % 25 === 0 ? `${mem.pets} pets!` : null });
+      const sits = ['sit', 'paw'].includes(act?.name);                       // sitting, it gives you a paw instead
+      start(sits ? 'paw' : 'pet', { ms: 2000, love: true, say: mem.pets % 25 === 0 ? `${mem.pets} pets!` : null });
     };
     el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   });
@@ -3417,10 +3535,9 @@ const DOG = (() => {
       if (bone) bone.el.remove();
       bone = toy('o=o'); bone.x = Math.max(0, Math.min(width() - 20, at - 10)); bone.y = 22;
       bone.el.style.left = bone.x + 'px'; bone.el.style.bottom = 4 + bone.y + 'px';
-      if (mem.treats.length >= 5) {                 // five in ten minutes: full
-        start('sniff', { ms: 1600, say: '*full*' });
-        const b = bone; setTimeout(() => { if (bone === b) { b.el.style.opacity = 0; setTimeout(() => b.el.remove(), 400); bone = null; } }, 6000);
-        return;
+      if (mem.treats.length >= 5) {                 // five in ten minutes: full, so it buries this one for later
+        bone.bury = true;
+        return start('bury', { ms: 20000, say: '*full*' });
       }
       mem.treats.push(now); keep();
       start('treat', { ms: 20000, say: act?.name === 'sleep' ? '!' : null });
@@ -3461,7 +3578,8 @@ const DOG = (() => {
   setOn(mem.on);
   return {
     get on() { return mem.on; },
-    get state() { return { act: act?.name, x: Math.round(x), dir, flipY, ball: !!ball, bone: !!bone }; },   // for tests
+    get state() { return { act: act?.name, x: Math.round(x), dir, flipY, hop, ball: !!ball, bone: !!bone, buried: mem.buried || 0 }; },   // for tests
+    play: begin,                                    // for tests
     setOn,
     event(kind) {                                   // things that happen in the app
       if (!mem.on || typing()) return;
