@@ -678,13 +678,17 @@ function prepare(d) {
       if (it) { s.attempt = { gid: g.id, n: it.n, of: g.items.length, repoName: g.repoName, repo: g.repo }; break; }
     }
   }
-  S.cols = S.cols.map(col => col.map(id => {          // same for a new session in a side pane
-    const t = id.startsWith('t:') ? d.termsById[id.slice(2)] : null;
-    return t?.sid && known.has(t.sid) ? t.sid : id;
-  }));
-  if (S.active?.startsWith('t:')) {                    // the placeholder hands over once Claude saves the session
-    const t = d.termsById[S.active.slice(2)];
-    if (t?.sid && known.has(t.sid)) { S.active = t.sid; lsSet('active', t.sid); }
+  // a shown chat follows its terminal to the session now running in it: the placeholder once Claude saves the
+  // session, and a new session in the same terminal (/clear, /resume)
+  const follow = id => {
+    const was = byId(id)?.term || (id.startsWith('t:') ? id.slice(2) : null), t = was && d.termsById[was];
+    if (!t?.alive || t.bg || d.sessions.some(s => s.id === id && s.term === was)) return id;
+    return t.sid && known.has(t.sid) ? t.sid : 't:' + t.id;
+  };
+  S.cols = S.cols.map(col => col.map(follow));
+  if (S.active) {
+    const id = follow(S.active);
+    if (id !== S.active) { S.active = id; lsSet('active', id); }
   }
   syncTerms(d);
 }
